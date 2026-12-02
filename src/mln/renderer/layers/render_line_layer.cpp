@@ -503,7 +503,7 @@ void RenderLineLayer::update(gfx::ShaderRegistry& shaders,
             }
 
             auto shader = lineGradientSDFShaderGroup->getOrCreateShader(
-                context, propertiesAsUniforms, posNormalAttribName);
+                context, propertiesAsUniforms, projectionVariant, posNormalAttribName);
             if (!shader) {
                 continue;
             }

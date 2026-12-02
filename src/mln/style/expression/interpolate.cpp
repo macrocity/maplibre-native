@@ -258,7 +258,7 @@ ParseResult createInterpolate(type::Type type,
         },
         [&](const type::ProjectionDefinitionType&) -> ParseResult {
             return ParseResult(std::make_unique<InterpolateImpl<ProjectionDefinition>>(
-                type, interpolator, std::move(input), std::move(stops)));
+                type, interpolator, colorSpace, std::move(input), std::move(stops)));
         },
         [&](const type::VariableAnchorOffsetCollectionType&) -> ParseResult {
             return ParseResult(std::make_unique<InterpolateImpl<VariableAnchorOffsetCollection>>(

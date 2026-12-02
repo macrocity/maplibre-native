@@ -275,7 +275,8 @@ void Drawable::draw(PaintParameters& parameters) const {
             // a building was hidden by it any more (macrocity/app#801).
             if (!impl->depthStencilState) {
                 const auto depthMode = getEnableDepth() ? gfx::DepthMode{.func = gfx::DepthFunctionType::LessEqual,
-                                                                         .mask = getDepthType()}
+                                                                         .mask = getDepthType(),
+                                                                         .range = {0.0, 1.0}}
                                                         : gfx::DepthMode::disabled();
                 impl->depthStencilState = context.makeDepthStencilState(
                     depthMode, gfx::StencilMode::disabled(), renderable);

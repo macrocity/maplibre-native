@@ -1682,7 +1682,7 @@ std::unique_ptr<gfx::Drawable> RenderTerrain::createDrawableForTile(gfx::Context
     }
 
     // Get terrain shader
-    auto terrainShader = context.getGenericShader(shaders, depthPass ? "TerrainDepthShader" : "TerrainShader");
+    auto terrainShader = context.getGenericShader(shaders, depthPass ? "TerrainDepthShader" : "TerrainShader", gfx::ProjectionVariant::Mercator);
     if (!terrainShader) {
         // The depth shader is registered on Metal, Vulkan and WebGPU, and the group size check in
         // update() relies on that: a tile without its depth drawable would make the check start both
@@ -1855,7 +1855,7 @@ void RenderTerrain::rebuildInstancedDepthDrawable(gfx::Context& context, gfx::Sh
     if (depthMeshRef.vertices.empty() || depthMeshRef.indexCount == 0) {
         return;
     }
-    auto shader = context.getGenericShader(shaders, "TerrainDepthShader");
+    auto shader = context.getGenericShader(shaders, "TerrainDepthShader", gfx::ProjectionVariant::Mercator);
     if (!shader) {
         return;
     }

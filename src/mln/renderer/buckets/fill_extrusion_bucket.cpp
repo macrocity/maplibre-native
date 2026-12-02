@@ -278,9 +278,9 @@ void FillExtrusionBucket::addFeature(const GeometryTileFeature& feature,
                 const Point<double> p{static_cast<double>(roof->vertices[i]),
                                       static_cast<double>(roof->vertices[i + 1])};
 #if MLN_USE_FILL_EXTRUSION_INSTANCING
-                vertices.emplace_back(layoutVertex(p, 0, true));
+                vertices.emplace_back(layoutVertex(p, 0, true, centroid));
 #else
-                vertices.emplace_back(FillExtrusionBucket::layoutVertex(p, 0, 0, 1, 0));
+                vertices.emplace_back(FillExtrusionBucket::layoutVertex(p, 0, 0, 1, 0, centroid));
 #endif
                 triangleIndex++;
             }
