@@ -18,6 +18,7 @@ struct ShaderSource<BuiltIn::FillOutlineShader, gfx::Backend::Type::OpenGL> {
     highp float u_pixel_ratio;
     highp float u_map_zoom;
     lowp float global_pad1;
+    highp vec4 u_drape_tile;
 };
 
 layout (std140) uniform FillOutlineDrawableUBO {
@@ -33,9 +34,13 @@ layout (std140) uniform FillEvaluatedPropsUBO {
     highp vec4 u_color;
     highp vec4 u_outline_color;
     highp float u_opacity;
+    highp float u_rounded_corner_distance;
     highp float u_fade;
     highp float u_from_scale;
     highp float u_to_scale;
+    lowp float props_pad1;
+    lowp float props_pad2;
+    lowp float props_pad3;
 };
 
 layout (location = 0) in vec2 a_pos;
@@ -63,7 +68,7 @@ opacity = unpack_mix_vec2(a_opacity, u_opacity_t);
 lowp float opacity = u_opacity;
 #endif
 
-    gl_Position = projectTile(a_pos, a_pos);
+    gl_Position = projectTileOrDrape(a_pos, a_pos, u_matrix, u_drape_tile);
     v_pos = (gl_Position.xy / gl_Position.w + 1.0) / 2.0 * u_world_size;
 }
 )";
@@ -71,9 +76,13 @@ lowp float opacity = u_opacity;
     highp vec4 u_color;
     highp vec4 u_outline_color;
     highp float u_opacity;
+    highp float u_rounded_corner_distance;
     highp float u_fade;
     highp float u_from_scale;
     highp float u_to_scale;
+    lowp float props_pad1;
+    lowp float props_pad2;
+    lowp float props_pad3;
 };
 
 in vec2 v_pos;

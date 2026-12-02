@@ -11,6 +11,7 @@
 
 @class MLNSource;
 @class MLNLight;
+@class MLNTerrain;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -103,6 +104,31 @@ MLN_EXPORT
  The default value of this property is `YES`.
  */
 @property (nonatomic, assign) BOOL performsPlacementTransitions;
+
+// MARK: Global State
+
+/**
+ A snapshot of the map's current global state, used by the `global-state`
+ style expression.
+
+ Initial values are the defaults defined in the style's root `state` property.
+ */
+@property (nonatomic, readonly, copy) NSDictionary<NSString *, id> *globalState;
+
+/**
+ Sets a global state property, used by the `global-state` style expression.
+
+ Setting a value of `nil` or `NSNull` resets the property to the default
+ defined in the style's root `state` property, or to null if there is none.
+
+ @throws NSInternalInconsistencyException if the style has not finished loading.
+
+ @param value The new value of the state property. May be a Foundation
+    instance corresponding to a JSON value: `NSString`, `NSNumber`, `NSArray`,
+    `NSDictionary`, or `NSNull`.
+ @param propertyName The name of the state property.
+ */
+- (void)setGlobalStateValue:(nullable id)value forProperty:(NSString *)propertyName;
 
 /**
  Returns a source with the given identifier in the current style.
@@ -282,6 +308,24 @@ MLN_EXPORT
  Provides global light source for the style.
  */
 @property (nonatomic, strong) MLNLight *light;
+
+// MARK: Managing the Style's Terrain
+
+/**
+ The style's 3D terrain, or `nil` if the map is flat.
+
+ Setting this property to an ``MLNTerrain`` object drapes the map over the elevation data of
+ one of the style's ``MLNRasterDEMSource`` objects. Setting it to `nil` makes the map flat
+ again. A style whose JSON has a `terrain` object starts with it set. Reading the property
+ returns a new object each time, so changing the terrain means setting a new one.
+
+ The raster-dem source does not have to exist yet when the terrain is set, but the map stays
+ flat until it does. Loading a style replaces the terrain, so wait until the style has
+ finished loading before setting this property. You can use the
+ ``MLNMapViewDelegate/mapView:didFinishLoadingStyle:`` method as an indicator that it's safe
+ to modify the map's style.
+ */
+@property (nonatomic, nullable, copy) MLNTerrain *terrain;
 
 // MARK: Localizing Map Content
 

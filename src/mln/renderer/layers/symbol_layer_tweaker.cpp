@@ -8,9 +8,10 @@
 #include <mln/layout/symbol_projection.hpp>
 #include <mln/renderer/buckets/symbol_bucket.hpp>
 #include <mln/renderer/layer_group.hpp>
+#include <mln/renderer/layers/render_symbol_layer.hpp>
 #include <mln/renderer/paint_parameters.hpp>
 #include <mln/renderer/paint_property_binder.hpp>
-#include <mln/renderer/layers/render_symbol_layer.hpp>
+#include <mln/renderer/render_terrain.hpp>
 #include <mln/renderer/render_tree.hpp>
 #include <mln/shaders/shader_program_base.hpp>
 #include <mln/shaders/symbol_layer_ubo.hpp>
@@ -98,6 +99,10 @@ void SymbolLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintParamete
 #endif
 
     const auto camDist = state.getCameraToCenterDistance();
+    // The terrain's distance haze in this view, for symbols over ground it has taken.
+    const RenderTerrain::Haze haze = parameters.terrain && parameters.terrain->isEnabled()
+                                         ? parameters.terrain->getHaze(state)
+                                         : RenderTerrain::Haze{};
     const auto screenSpaceProp = symbolLayerProperties.layerImpl().layout.get<SymbolScreenSpace>();
     const auto isScreenSpace = screenSpaceProp.isConstant() ? screenSpaceProp.asConstant()
                                                             : SymbolScreenSpace::defaultValue();
@@ -141,8 +146,9 @@ void SymbolLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintParamete
         } else {
             constexpr bool nearClipped = false;
             constexpr bool inViewportPixelUnits = false;
+            // Symbols are elevated onto the terrain, not draped
             projection = getProjectionData(
-                tileID, parameters, translate, anchor, nearClipped, inViewportPixelUnits, drawable);
+                tileID, parameters, translate, anchor, nearClipped, inViewportPixelUnits, drawable, false, false);
         }
         // The symbol shader adds the translation itself, where the label plane needs it too; on Mercator it
         // stays baked into the matrix.
@@ -183,6 +189,27 @@ void SymbolLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintParamete
         const auto& sizeBinder = isText ? bucket->textSizeBinder : bucket->iconSizeBinder;
         const auto size = sizeBinder->evaluateForZoom(currentZoom);
 
+        // When terrain is enabled, bind the covering DEM tile so the vertex
+        // shader can displace symbol anchors by the terrain elevation
+        const bool terrainEnabled = parameters.terrain && parameters.terrain->isEnabled();
+        std::optional<RenderTerrain::TerrainData> terrainData;
+        if (terrainEnabled) {
+            terrainData = parameters.terrain->getTerrainData(tileID);
+        }
+        if (parameters.terrain) {
+            drawable.setTexture(
+                terrainData ? terrainData->demTexture : parameters.terrain->getPlaceholderDEMTexture(context),
+                idSymbolDEMTexture);
+            // Packed terrain depth for occlusion (calculate_visibility)
+            drawable.setTexture(parameters.terrain->getDepthTexture(context), idSymbolDepthTexture);
+        }
+
+        // The terrain surface writes depth so its skirts get occluded; symbols
+        // must not depth-test against it (their occlusion behind terrain comes
+        // from the depth texture / calculate_visibility above), or a label would
+        // be culled by the very surface it labels. Depth stays on without terrain.
+        drawable.setEnableDepth(!terrainEnabled);
+
 #if MLN_UBO_CONSOLIDATION
         drawableUBOVector[i] = {
 #else
@@ -210,13 +237,24 @@ void SymbolLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintParamete
             .opacity_t = getInterpFactor<TextOpacity, IconOpacity, 0>(paintProperties, isText, zoom),
             .halo_width_t = getInterpFactor<TextHaloWidth, IconHaloWidth, 0>(paintProperties, isText, zoom),
             .halo_blur_t = getInterpFactor<TextHaloBlur, IconHaloBlur, 0>(paintProperties, isText, zoom),
+            .haze_alpha = haze.color.a,
+            .haze_ramp = haze.ramp,
+
+            .dem_coords = terrainData ? terrainData->demCoords : std::array<float, 4>{{0, 0, 0, 0}},
+            .dem_unpack = parameters.terrain ? parameters.terrain->getDEMUnpackVector()
+                                             : std::array<float, 4>{{0, 0, 0, 0}},
+            .dem_dim = terrainData ? terrainData->demDim : 0.0f,
+            .dem_exaggeration = parameters.terrain ? parameters.terrain->getExaggeration() : 0.0f,
+            .dem_enabled = terrainData ? 1.0f : 0.0f,
+            .depth_enabled = terrainEnabled ? 1.0f : 0.0f,
 
             .is_along_line = alongLine,
             .is_variable_anchor = hasVariablePlacement,
             .pitched_scale = pitchedScale,
-            .translation = tileTranslation,
             .pad1 = 0,
+            .translation = tileTranslation,
             .pad2 = 0,
+            .pad3 = 0,
         };
 
 #if MLN_UBO_CONSOLIDATION

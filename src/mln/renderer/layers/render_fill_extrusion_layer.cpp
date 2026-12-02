@@ -65,9 +65,6 @@ void RenderFillExtrusionLayer::captureRenderedFeatures(
     constexpr bool inViewportPixelUnits = false;
     constexpr bool nearClipped = true;
     constexpr bool aligned = false;
-    constexpr bool is3d = true;
-    constexpr bool enableDepth = true;
-    constexpr std::int32_t subLayerIndex = 1;
     const auto translation = evaluated.get<FillExtrusionTranslate>();
     const auto translationAnchor = evaluated.get<FillExtrusionTranslateAnchor>();
     const auto base = constOrDefault<FillExtrusionBase>(evaluated);
@@ -102,13 +99,9 @@ void RenderFillExtrusionLayer::captureRenderedFeatures(
             tileMatrix = LayerTweaker::getTileMatrix(tileID.toUnwrapped(),
                                                      state,
                                                      transformParams,
-                                                     layerIndex,
                                                      translation,
                                                      translationAnchor,
                                                      origin,
-                                                     is3d,
-                                                     enableDepth,
-                                                     subLayerIndex,
                                                      nearClipped,
                                                      inViewportPixelUnits,
                                                      aligned);
@@ -208,7 +201,7 @@ void RenderFillExtrusionLayer::update(gfx::ShaderRegistry& shaders,
 
     // Set up a layer group
     if (!layerGroup) {
-        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID())) {
+        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID(), false)) {
             setLayerGroup(std::move(layerGroup_), changes);
         } else {
             return;
@@ -236,10 +229,7 @@ void RenderFillExtrusionLayer::update(gfx::ShaderRegistry& shaders,
     stats.drawablesRemoved += tileLayerGroup->removeDrawablesIf([&](gfx::Drawable& drawable) {
         // If the render pass has changed or the tile has  dropped out of the cover set, remove it.
         const auto& tileID = drawable.getTileID();
-        if (!(drawable.getRenderPass() & drawPass) || (tileID && !hasRenderTile(*tileID))) {
-            return true;
-        }
-        return false;
+        return !(drawable.getRenderPass() & drawPass) || (tileID && !hasRenderTile(*tileID));
     });
 
     const auto layerPrefix = getID() + "/";
@@ -323,11 +313,8 @@ void RenderFillExtrusionLayer::update(gfx::ShaderRegistry& shaders,
 
         // If we already have drawables for this tile, update them.
         auto updateExisting = [&](gfx::Drawable& drawable) {
-            if (drawable.getLayerTweaker() != layerTweaker) {
-                // This drawable was produced on a previous style/bucket, and should not be updated.
-                return false;
-            }
-            return true;
+            // A drawable produced on a previous style/bucket should not be updated.
+            return drawable.getLayerTweaker() == layerTweaker;
         };
         if (updateTile(drawPass, tileID, std::move(updateExisting))) {
             continue;
@@ -461,6 +448,22 @@ void RenderFillExtrusionLayer::update(gfx::ShaderRegistry& shaders,
                                    gfx::AttributeDataType::Short2);
         }
 #endif
+        // Centroid on both paths: the non-instanced shaders (GL/WebGPU) and the
+        // instancing-path fill shader (Metal/Vulkan) sample the DEM at the
+        // polygon centroid for terrain elevation. The member differs per path:
+        // the instancing layout vertex is <pos, decimals_ed, centroid>.
+#if MLN_USE_FILL_EXTRUSION_INSTANCING
+        constexpr std::size_t centroidOffset = offsetof(FillExtrusionLayoutVertex, a3);
+#else
+        constexpr std::size_t centroidOffset = offsetof(FillExtrusionLayoutVertex, a4);
+#endif
+        if (const auto& attr = vertexAttrs->set(idFillExtrusionCentroidVertexAttribute)) {
+            attr->setSharedRawData(bucket.sharedVertices,
+                                   centroidOffset,
+                                   /*vertexOffset=*/0,
+                                   sizeof(FillExtrusionLayoutVertex),
+                                   gfx::AttributeDataType::Short2);
+        }
 
         if (doDepthPass) {
             depthBuilder->setRawVertices({}, vertexCount, gfx::AttributeDataType::Short2);
@@ -551,7 +554,6 @@ void RenderFillExtrusionLayer::update(gfx::ShaderRegistry& shaders,
                                    sizeof(FillExtrusionLayoutVertex),
                                    gfx::AttributeDataType::UShort2);
         }
-
         if (doDepthPass) {
             instancedDepthBuilder->setRawVertices({}, instanceVertexCount, gfx::AttributeDataType::Short2);
             instancedDepthBuilder->setVertexAttributes(instanceVertexAttrs);

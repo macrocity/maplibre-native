@@ -8,6 +8,7 @@
 #include <mln/shaders/raster_layer_ubo.hpp>
 #include <mln/style/layers/raster_layer_properties.hpp>
 #include <mln/util/convert.hpp>
+#include <mln/util/logging.hpp>
 
 namespace mln {
 
@@ -78,6 +79,9 @@ void RasterLayerTweaker::execute([[maybe_unused]] LayerGroupBase& layerGroup,
             return;
         }
 
+        // Image drawables have a tile too, which places them in terrain drape targets (and on the globe
+        // draws them by their own quad). Only they carry data, and they are always drawn aligned.
+        const bool isImage = !!drawable.getData();
         const UnwrappedTileID tileID = drawable.getTileID()->toUnwrapped();
         const auto projection = getProjectionData(tileID,
                                                   parameters,
@@ -86,7 +90,7 @@ void RasterLayerTweaker::execute([[maybe_unused]] LayerGroupBase& layerGroup,
                                                   false,
                                                   false,
                                                   drawable,
-                                                  !parameters.state.isChanging());
+                                                  isImage || !parameters.state.isChanging());
         const auto& matrix = projection.fallbackMatrix;
 #if MLN_UBO_CONSOLIDATION
         projectionUBOVector[i] = toProjectionUBO(projection);

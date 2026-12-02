@@ -50,14 +50,27 @@ layout (std140) uniform SymbolDrawableUBO {
     highp float u_opacity_t;
     highp float u_halo_width_t;
     highp float u_halo_blur_t;
-
+    highp float u_haze_alpha;
+    highp vec2 u_haze_ramp;
+    // 3D terrain elevation
+    highp vec4 u_dem_coords;
+    highp vec4 u_dem_unpack;
+    highp float u_dem_dim;
+    highp float u_dem_exaggeration;
+    lowp float u_dem_enabled;
+    lowp float u_depth_enabled;
+    // Globe
     bool u_is_along_line;
     bool u_is_variable_anchor;
     highp float u_pitched_scale;
-    highp vec2 u_translation;
     highp float u_pad1;
+    highp vec2 u_translation;
     highp float u_pad2;
+    highp float u_pad3;
 };
+
+uniform sampler2D u_dem;
+uniform sampler2D u_depth;
 
 layout (std140) uniform SymbolEvaluatedPropsUBO {
     highp vec4 u_text_fill_color;
@@ -112,8 +125,9 @@ lowp float opacity = u_opacity;
         size = u_size;
     }
 
+    float ele = get_elevation(a_pos, u_dem, u_dem_coords, u_dem_unpack, u_dem_dim, u_dem_exaggeration, u_dem_enabled);
     vec2 translated_a_pos = a_pos + u_translation;
-    vec4 projectedPoint = projectTileWithElevation(translated_a_pos, 0.0);
+    vec4 projectedPoint = projectTileWithElevation(translated_a_pos, ele);
     highp float camera_to_anchor_distance = projectedPoint.w;
     // See comments in symbol_sdf.vertex
     highp float distance_ratio = u_pitch_with_map ?
@@ -133,7 +147,7 @@ lowp float opacity = u_opacity;
     highp float symbol_rotation = 0.0;
     if (u_rotate_symbol) {
         // See comments in symbol_sdf.vertex
-        vec4 offsetProjectedPoint = projectTileWithElevation(translated_a_pos + vec2(1, 0), 0.0);
+        vec4 offsetProjectedPoint = projectTileWithElevation(translated_a_pos + vec2(1, 0), ele);
 
         vec2 a = projectedPoint.xy / projectedPoint.w;
         vec2 b = offsetProjectedPoint.xy / offsetProjectedPoint.w;
@@ -147,11 +161,11 @@ lowp float opacity = u_opacity;
 
     vec4 projected_pos;
     if (u_is_along_line || u_is_variable_anchor) {
-        projected_pos = vec4(a_projected_pos.xy, 0.0, 1.0);
+        projected_pos = vec4(a_projected_pos.xy, ele, 1.0);
     } else if (u_pitch_with_map) {
-        projected_pos = u_label_plane_matrix * vec4(a_projected_pos.xy + u_translation, 0.0, 1.0);
+        projected_pos = u_label_plane_matrix * vec4(a_projected_pos.xy + u_translation, ele, 1.0);
     } else {
-        projected_pos = u_label_plane_matrix * projectTileWithElevation(a_projected_pos.xy + u_translation, 0.0);
+        projected_pos = u_label_plane_matrix * projectTileWithElevation(a_projected_pos.xy + u_translation, ele);
     }
     float z = float(u_pitch_with_map) * projected_pos.z / projected_pos.w;
 
@@ -172,6 +186,10 @@ lowp float opacity = u_opacity;
     vec2 fade_opacity = unpack_opacity(a_fade_opacity);
     float fade_change = fade_opacity[1] > 0.5 ? u_symbol_fade_change : -u_symbol_fade_change;
     v_fade_opacity = max(0.0, min(1.0, fade_opacity[0] + fade_change));
+    v_fade_opacity *= calculate_visibility(projectedPoint, u_depth, u_depth_enabled, u_units_to_pixels.y);
+    // Over ground the distance haze has taken, the symbol goes with the ground (terrain.fragment.glsl)
+    highp float haze = clamp(u_haze_ramp.x - u_haze_ramp.y / max(projectedPoint.w, 1e-6), 0.0, 1.0);
+    v_fade_opacity *= 1.0 - u_haze_alpha * haze * haze;
 }
 )";
     static constexpr const char* fragment = R"(uniform sampler2D u_texture;

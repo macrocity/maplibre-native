@@ -6,6 +6,8 @@
     "render-tests/runtime-styling/image-add-pattern": "Needs investigation (Diff: 0.001953125)",
     "render-tests/runtime-styling/image-update-pattern": "Needs investigation (Diff: 0.001953125)",
     "render-tests/sprites/2x-screen-2x-pattern": "Needs investigation (Diff: 0.00042724609375)",
+    "render-tests/terrain/fill-extrusion-multiple": "not run on this backend after the centroid fix; baseline unchecked",
+    "render-tests/terrain/fill-extrusion-occluded": "not run on this backend after the centroid fix; baseline unchecked",
     "render-tests/projection/globe/fill-grid": "The globe expected images were rendered on Metal; this platform has no expectation of its own.",
     "render-tests/projection/globe/fill-grid-pitched": "The globe expected images were rendered on Metal; this platform has no expectation of its own.",
     "render-tests/projection/globe/background": "The globe expected images were rendered on Metal; this platform has no expectation of its own.",

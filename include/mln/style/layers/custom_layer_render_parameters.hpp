@@ -50,6 +50,9 @@ struct CustomLayerRenderParameters {
     /// them. `{0, 1}` on backends without depth ranges (Metal, Vulkan, WebGPU).
     std::array<double, 2> depthRange3D;
 
+    /// The 3D terrain's exaggeration, or 0 when terrain is off.
+    double terrainExaggeration = 0;
+
     CustomLayerRenderParameters(const PaintParameters&);
 };
 

@@ -46,9 +46,10 @@ struct alignas(16) GlobalPaintParamsUBO {
     /* 36 */ float pixel_ratio;
     /* 40 */ float map_zoom;
     /* 44 */ float pad1;
-    /* 48 */
+    /* 48 */ std::array<float, 4> drape_tile;
+    /* 64 */
 };
-static_assert(sizeof(GlobalPaintParamsUBO) == 3 * 16);
+static_assert(sizeof(GlobalPaintParamsUBO) == 4 * 16);
 
 //
 // Projection (per drawable; see ProjectionData)
@@ -91,6 +92,7 @@ enum {
 #define MLN_GLOBE_DEPTH_OFFSET_IN_SHADER (!MLN_RENDER_BACKEND_OPENGL)
 #define MLN_USE_FILL_EXTRUSION_INSTANCING (MLN_RENDER_BACKEND_METAL || MLN_RENDER_BACKEND_VULKAN)
 #define MLN_USE_SYMBOL_INSTANCING (MLN_RENDER_BACKEND_METAL || MLN_RENDER_BACKEND_VULKAN)
+#define MLN_USE_FILL_ROUNDED_CORNER (MLN_RENDER_BACKEND_METAL || MLN_RENDER_BACKEND_VULKAN)
 
 } // namespace shaders
 } // namespace mln

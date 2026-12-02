@@ -18,6 +18,7 @@ target_include_directories(
 list(APPEND
         SRC_FILES
         ${PROJECT_SOURCE_DIR}/src/mln/webgpu/buffer_resource.cpp
+        ${PROJECT_SOURCE_DIR}/src/mln/webgpu/buffer_uploader.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/webgpu/context.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/webgpu/command_encoder.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/webgpu/renderer_backend.cpp
@@ -45,6 +46,8 @@ list(APPEND
         ${PROJECT_SOURCE_DIR}/src/mln/shaders/webgpu/location_indicator.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/shaders/webgpu/raster.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/shaders/webgpu/symbol.cpp
+        ${PROJECT_SOURCE_DIR}/src/mln/shaders/webgpu/terrain.cpp
+        ${PROJECT_SOURCE_DIR}/src/mln/shaders/webgpu/terrain_depth.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/shaders/webgpu/widevector.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/webgpu/vertex_buffer_resource.cpp
         ${PROJECT_SOURCE_DIR}/src/mln/webgpu/vertex_attribute.cpp
@@ -57,6 +60,7 @@ list(APPEND
 list(APPEND
         INCLUDE_FILES
         ${PROJECT_SOURCE_DIR}/include/mln/webgpu/buffer_resource.hpp
+        ${PROJECT_SOURCE_DIR}/include/mln/webgpu/buffer_uploader.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/webgpu/command_encoder.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/webgpu/context.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/webgpu/drawable.hpp
@@ -84,6 +88,8 @@ list(APPEND
         ${PROJECT_SOURCE_DIR}/include/mln/shaders/webgpu/location_indicator.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/shaders/webgpu/raster.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/shaders/webgpu/symbol.hpp
+        ${PROJECT_SOURCE_DIR}/include/mln/shaders/webgpu/terrain.hpp
+        ${PROJECT_SOURCE_DIR}/include/mln/shaders/webgpu/terrain_depth.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/shaders/webgpu/widevector.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/webgpu/texture2d.hpp
         ${PROJECT_SOURCE_DIR}/include/mln/webgpu/uniform_buffer.hpp

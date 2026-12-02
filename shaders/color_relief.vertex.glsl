@@ -1,3 +1,16 @@
+layout (std140) uniform GlobalPaintParamsUBO {
+    highp vec2 u_pattern_atlas_texsize;
+    highp vec2 u_units_to_pixels;
+    highp vec2 u_world_size;
+    highp float u_camera_to_center_distance;
+    highp float u_symbol_fade_change;
+    highp float u_aspect_ratio;
+    highp float u_pixel_ratio;
+    highp float u_map_zoom;
+    lowp float global_pad1;
+    highp vec4 u_drape_tile;
+};
+
 layout(std140) uniform ColorReliefDrawableUBO {
     highp mat4 u_matrix;
 };
@@ -14,10 +27,10 @@ layout (location = 1) in vec2 a_texture_pos;
 out vec2 v_pos;
 
 void main() {
-    gl_Position = projectTile(a_pos, a_pos);
+    gl_Position = projectTileOrDrape(a_pos, a_pos, u_matrix, u_drape_tile);
 
-    highp vec2 epsilon = 1.0 / u_dimension;
-    float scale = (u_dimension.x - 2.0) / u_dimension.x;
+    highp vec2 epsilon = 2.0 / u_dimension;
+    float scale = (u_dimension.x - 4.0) / u_dimension.x;
     v_pos = (a_texture_pos / 8192.0) * scale + epsilon;
 
     // Handle poles

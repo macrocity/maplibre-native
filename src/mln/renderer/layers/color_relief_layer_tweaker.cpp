@@ -47,10 +47,15 @@ void ColorReliefLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintPar
         }
 
         const UnwrappedTileID tileID = drawable.getTileID()->toUnwrapped();
-        const auto projection = parameters.projectionDataForTile(tileID);
+        // aligned=false to match the projection previously used via matrixForTile(); the
+        // color-relief render test expectations were generated with the unaligned matrix.
+        // Draped onto the terrain when it is on (getTileMatrix's renderToTerrain default).
+        const auto projection = getProjectionData(
+            tileID, parameters, {0.f, 0.f}, style::TranslateAnchorType::Viewport, false, false, drawable, false);
+        const auto& matrix = projection.fallbackMatrix;
 
 #if MLN_UBO_CONSOLIDATION
-        drawableUBOVector[i].matrix = util::cast<float>(projection.fallbackMatrix);
+        drawableUBOVector[i].matrix = util::cast<float>(matrix);
         projectionUBOVector[i] = toProjectionUBO(projection);
 
         // Get tile props from drawable data (set during creation)
@@ -63,7 +68,7 @@ void ColorReliefLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintPar
         drawable.setUBOIndex(i++);
 #else
         ColorReliefDrawableUBO drawableUBO;
-        drawableUBO.matrix = util::cast<float>(projection.fallbackMatrix);
+        drawableUBO.matrix = util::cast<float>(matrix);
         const auto projectionUBO = toProjectionUBO(projection);
 
         auto& drawableUniforms = drawable.mutableUniformBuffers();

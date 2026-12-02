@@ -47,6 +47,9 @@ constexpr auto FillOutlinePatternShaderName = "FillOutlinePatternShader";
 constexpr auto FillOutlineTriangulatedShaderName = "FillOutlineTriangulatedShader";
 #endif
 
+constexpr auto neighborVertexUniformName = "neighbor_vertex";
+constexpr auto triangleIndicesUniformName = "triangle_indices";
+
 inline const FillLayer::Impl& impl_cast(const Immutable<style::Layer::Impl>& impl) {
     assert(impl->getTypeInfo() == FillLayer::Impl::staticTypeInfo());
     return static_cast<const FillLayer::Impl&>(*impl);
@@ -80,9 +83,9 @@ void RenderFillLayer::evaluate(const PropertyEvaluationParameters& parameters) {
 
     passes = RenderPass::Translucent;
 
-    if (!(!unevaluated.get<style::FillPattern>().isUndefined() ||
-          evaluated.get<style::FillColor>().constantOr(Color()).a < 1.0f ||
-          evaluated.get<style::FillOpacity>().constantOr(0) < 1.0f)) {
+    if (unevaluated.get<style::FillPattern>().isUndefined() &&
+        evaluated.get<style::FillColor>().constantOr(Color()).a >= 1.0f &&
+        evaluated.get<style::FillOpacity>().constantOr(0) >= 1.0f) {
         // Supply both - evaluated based on opaquePassCutoff in render().
         passes |= RenderPass::Opaque;
     }
@@ -143,9 +146,6 @@ void RenderFillLayer::captureRenderedFeatures(const FillBucket& bucket,
     constexpr bool inViewportPixelUnits = false; // from RenderTile::translatedMatrix
     constexpr bool nearClipped = false;
     constexpr bool aligned = false;
-    constexpr bool is3d = false;
-    constexpr bool enableDepth = true;
-    constexpr std::int32_t subLayerIndex = 1;
     const auto translation = evaluated.get<FillTranslate>();
     const auto translationAnchor = evaluated.get<FillTranslateAnchor>();
     const std::optional<mln::Point<double>> origin = std::nullopt;
@@ -186,13 +186,9 @@ void RenderFillLayer::captureRenderedFeatures(const FillBucket& bucket,
             tileMatrix = LayerTweaker::getTileMatrix(tileID.toUnwrapped(),
                                                      state,
                                                      transformParams,
-                                                     layerIndex,
                                                      translation,
                                                      translationAnchor,
                                                      origin,
-                                                     is3d,
-                                                     enableDepth,
-                                                     subLayerIndex,
                                                      nearClipped,
                                                      inViewportPixelUnits,
                                                      aligned);
@@ -226,7 +222,7 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
 
     // Set up a layer group for fill
     if (!layerGroup) {
-        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID())) {
+        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID(), true)) {
             setLayerGroup(std::move(layerGroup_), changes);
         } else {
             return;
@@ -309,7 +305,7 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
         const auto& evaluated = getEvaluated<FillLayerProperties>(renderData->layerProperties);
 
         gfx::DrawableTweakerPtr atlasTweaker;
-        auto getAtlasTweaker = [&]() {
+        auto getAtlasTweaker = [&] {
             if (!atlasTweaker) {
                 if (const auto& atlases = tile.getAtlasTextures(); atlases && atlases->icon) {
                     atlasTweaker = std::make_shared<gfx::DrawableAtlasesTweaker>(
@@ -326,12 +322,33 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
             return atlasTweaker;
         };
 
+        if (updateParameters->captureRenderedFeatures) {
+            const auto& params = renderTree.getParameters().transformParams;
+            captureRenderedFeatures(bucket, tile, binders, evaluated, state, params);
+        }
+
+        // Drawables' stored attributes point directly into the bucket's shared vectors;
+        // the backend upload guard fires automatically when those change.
+        auto updateExisting = [&](gfx::Drawable& drawable) {
+            return drawable.getLayerTweaker() == layerTweaker;
+        };
+        if (updateTile(renderPass, tileID, std::move(updateExisting))) {
+            continue;
+        }
+
+        // Progressive build budget: this is a new tile (no drawables yet). If the per-frame
+        // tile budget is spent, defer constructing it - it is retried next frame (a follow-up
+        // frame is requested via Context::newTileBuildWasDeferred), and the terrain drape
+        // keeps the parent/prior texture meanwhile, so tiles fill in over a few frames
+        // instead of stalling one.
+        if (!context.allowNewTileBuild(std::hash<OverscaledTileID>{}(tileID))) {
+            continue;
+        }
+
         propertiesAsUniforms.first.clear();
         propertiesAsUniforms.second.clear();
 
         // `Fill*Program` all use `style::FillPaintProperties`
-        // TODO: Only rebuild the vertex attributes when something has changed.
-        // TODO: Can we update them in-place instead of replacing?
         auto vertexAttrs = context.createVertexAttributeArray();
         vertexAttrs->readDataDrivenPaintProperties<FillColor, FillOpacity, FillOutlineColor, FillPattern>(
             binders, evaluated, propertiesAsUniforms, idFillColorVertexAttribute);
@@ -345,11 +362,6 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
                                        !evaluated.get<FillOpacity>().isConstant();
 #endif
 
-        if (updateParameters->captureRenderedFeatures) {
-            const auto& params = renderTree.getParameters().transformParams;
-            captureRenderedFeatures(bucket, tile, binders, evaluated, state, params);
-        }
-
         const auto fillVertexCount = bucket.vertices.elements();
 
         if (const auto& attr = vertexAttrs->set(idFillPosVertexAttribute)) {
@@ -358,6 +370,32 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
                                    /*vertexOffset=*/0,
                                    sizeof(FillLayoutVertex),
                                    gfx::AttributeDataType::Short2);
+        }
+
+        gfx::VertexAttributeArrayPtr instanceAttrs;
+        if (bucket.isRoundedCornerEnabled()) {
+            if (const auto& attr = vertexAttrs->set(idFillNeighborVertexAttribute)) {
+                attr->setSharedRawData(bucket.sharedNeighbors,
+                                       offsetof(FillNeighborVertex, a1),
+                                       /*vertexOffset=*/0,
+                                       sizeof(FillNeighborVertex),
+                                       gfx::AttributeDataType::Short2);
+            }
+
+            instanceAttrs = context.createVertexAttributeArray();
+            if (const auto& attr = instanceAttrs->set(idFillTriangleIndicesAttribute)) {
+                attr->setSharedRawData(bucket.sharedTriangleInstances,
+                                       offsetof(FillTriangleInstance, a1),
+                                       /*vertexOffset=*/0,
+                                       sizeof(FillTriangleInstance),
+                                       gfx::AttributeDataType::UInt3);
+            }
+        } else {
+            propertiesAsUniforms.first.emplace(neighborVertexUniformName);
+            propertiesAsUniforms.second.emplace(idFillNeighborVertexAttribute);
+
+            propertiesAsUniforms.first.emplace(triangleIndicesUniformName);
+            propertiesAsUniforms.second.emplace(idFillTriangleIndicesAttribute);
         }
 
 #if MLN_TRIANGULATE_FILL_OUTLINES
@@ -381,57 +419,6 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
             return attrs;
         };
 #endif
-
-        // If we already have drawables for this tile, update them.
-        auto updateExisting = [&](gfx::Drawable& drawable) {
-            if (drawable.getLayerTweaker() != layerTweaker) {
-                // This drawable was produced on a previous style/bucket, and should not be updated.
-                return false;
-            }
-
-            switch (static_cast<FillVariant>(drawable.getType())) {
-                case FillVariant::Fill:
-                case FillVariant::FillPattern:
-                    drawable.updateVertexAttributes(vertexAttrs,
-                                                    fillVertexCount,
-                                                    gfx::Triangles(),
-                                                    bucket.sharedTriangles,
-                                                    bucket.triangleSegments.data(),
-                                                    bucket.triangleSegments.size());
-                    break;
-                case FillVariant::FillOutline:
-                case FillVariant::FillOutlinePattern:
-                    drawable.updateVertexAttributes(vertexAttrs,
-                                                    fillVertexCount,
-                                                    gfx::Lines(lineWidth),
-                                                    bucket.sharedBasicLineIndexes,
-                                                    bucket.basicLineSegments.data(),
-                                                    bucket.basicLineSegments.size());
-                    break;
-#if MLN_TRIANGULATE_FILL_OUTLINES
-                case FillVariant::FillOutlineTriangulated:
-                    if (const auto updated = drawable.getAttributeUpdateTime();
-                        !updated || bucket.lineVertices.getLastModified() > *updated) {
-                        drawable.updateVertexAttributes(getTriangulatedAttributes(),
-                                                        lineVertexCount,
-                                                        gfx::Triangles(),
-                                                        bucket.sharedLineIndexes,
-                                                        bucket.lineSegments.data(),
-                                                        bucket.lineSegments.size());
-                    }
-                    break;
-#endif
-                default:
-                    Log::Error(Event::General, "Invalid fill type " + util::toString(drawable.getType()));
-                    assert(false);
-                    return false;
-            }
-
-            return true;
-        };
-        if (updateTile(renderPass, tileID, std::move(updateExisting))) {
-            continue;
-        }
 
         const auto finish = [&](gfx::DrawableBuilder& builder, FillVariant type) {
             builder.flush(context);
@@ -522,6 +509,9 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
                 }
 #endif
                 fillBuilder->setVertexAttributes(std::move(vertexAttrs));
+                if (bucket.isRoundedCornerEnabled()) {
+                    fillBuilder->setInstanceAttributes(std::move(instanceAttrs));
+                }
 
                 fillBuilder->setRawVertices({}, fillVertexCount, gfx::AttributeDataType::Short2);
                 fillBuilder->setSegments(gfx::Triangles(),
@@ -620,6 +610,9 @@ void RenderFillLayer::update(gfx::ShaderRegistry& shaders,
                     outlinePatternBuilder->setVertexAttributes(vertexAttrs);
                 }
                 patternBuilder->setVertexAttributes(std::move(vertexAttrs));
+                if (bucket.isRoundedCornerEnabled()) {
+                    patternBuilder->setInstanceAttributes(std::move(instanceAttrs));
+                }
                 patternBuilder->setRawVertices({}, fillVertexCount, gfx::AttributeDataType::Short2);
                 patternBuilder->setSegments(gfx::Triangles(),
                                             bucket.sharedTriangles,

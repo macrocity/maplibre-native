@@ -56,7 +56,7 @@ float CollisionIndex::approximateTileDistance(const TileDistance& tileDistance,
                                               const float lastSegmentAngle,
                                               const float pixelsToTileUnits,
                                               const float cameraToAnchorDistance,
-                                              const bool pitchWithMap) {
+                                              const bool pitchWithMap) const {
     // This is a quick and dirty solution for choosing which collision circles to
     // use (since collision circles are laid out in tile units). Ideally, I
     // think we should generate collision circles on the fly in viewport
@@ -114,8 +114,9 @@ IntersectStatus CollisionIndex::intersectsTileEdges(const CollisionBox& box,
                                                     Point<float> shift,
                                                     const mat4& posMatrix,
                                                     const float textPixelRatio,
-                                                    const CollisionBoundaries& tileEdges) const {
-    auto boundaries = getProjectedCollisionBoundaries(posMatrix, shift, textPixelRatio, box);
+                                                    const CollisionBoundaries& tileEdges,
+                                                    const SymbolElevationFn* getElevation) const {
+    auto boundaries = getProjectedCollisionBoundaries(posMatrix, shift, textPixelRatio, box, getElevation);
     IntersectStatus result;
     const float x1 = boundaries[0];
     const float y1 = boundaries[1];
@@ -164,11 +165,13 @@ PlacedFeatureResult CollisionIndex::placeFeature(
     const bool collisionDebug,
     const std::optional<CollisionBoundaries>& avoidEdges,
     const std::optional<std::function<bool(const RefIndexedSubfeature&)>>& collisionGroupPredicate,
-    std::vector<ProjectedCollisionBox>& projectedBoxes) {
+    std::vector<ProjectedCollisionBox>& projectedBoxes,
+    const SymbolElevationFn* getElevation) {
     assert(projectedBoxes.empty());
     if (!feature.alongLine) {
         const CollisionBox& box = feature.boxes.front();
-        const auto projectedPoint = projectAndGetPerspectiveRatio(tileProjector, box.anchor + translation);
+        const auto projectedPoint = projectAndGetPerspectiveRatio(
+            tileProjector, box.anchor + translation, getElevation);
         const float tileToViewport = textPixelRatio * projectedPoint.perspectiveRatio;
         CollisionBoundaries collisionBoundaries;
         bool occluded = projectedPoint.occluded;
@@ -181,7 +184,8 @@ PlacedFeatureResult CollisionIndex::placeFeature(
                                                           rotateWithMap,
                                                           projectedPoint,
                                                           shift,
-                                                          translation);
+                                                          translation,
+                                                          getElevation);
             collisionBoundaries = projectedBox.boundaries;
             occluded = pitchWithMap ? projectedBox.allPointsOccluded : projectedPoint.occluded;
         } else {
@@ -209,7 +213,8 @@ PlacedFeatureResult CollisionIndex::placeFeature(
                                 collisionDebug,
                                 avoidEdges,
                                 collisionGroupPredicate,
-                                projectedBoxes);
+                                projectedBoxes,
+                                getElevation);
     }
 }
 
@@ -226,11 +231,12 @@ PlacedFeatureResult CollisionIndex::placeLineFeature(
     const bool collisionDebug,
     const std::optional<CollisionBoundaries>& avoidEdges,
     const std::optional<std::function<bool(const RefIndexedSubfeature&)>>& collisionGroupPredicate,
-    std::vector<ProjectedCollisionBox>& projectedBoxes) {
+    std::vector<ProjectedCollisionBox>& projectedBoxes,
+    const SymbolElevationFn* getElevation) {
     assert(feature.alongLine);
     assert(projectedBoxes.empty());
     const auto tileUnitAnchorPoint = symbol.anchorPoint;
-    const auto anchor = projectAndGetPerspectiveRatio(tileProjector, tileUnitAnchorPoint);
+    const auto anchor = projectAndGetPerspectiveRatio(tileProjector, tileUnitAnchorPoint, getElevation);
     if (anchor.occluded) {
         return {.placed = false, .offscreen = false, .occluded = true};
     }
@@ -273,12 +279,12 @@ PlacedFeatureResult CollisionIndex::placeLineFeature(
     float firstTileDistance = 0.f;
     float lastTileDistance = 0.f;
     if (firstAndLastGlyph) {
-        firstTileDistance = approximateTileDistance(*(firstAndLastGlyph->first.tileDistance),
+        firstTileDistance = approximateTileDistance(*firstAndLastGlyph->first.tileDistance,
                                                     firstAndLastGlyph->first.angle,
                                                     pixelsToTileUnits,
                                                     projectedAnchor.second,
                                                     pitchWithMap);
-        lastTileDistance = approximateTileDistance(*(firstAndLastGlyph->second.tileDistance),
+        lastTileDistance = approximateTileDistance(*firstAndLastGlyph->second.tileDistance,
                                                    firstAndLastGlyph->second.angle,
                                                    pixelsToTileUnits,
                                                    projectedAnchor.second,
@@ -299,7 +305,7 @@ PlacedFeatureResult CollisionIndex::placeLineFeature(
             continue;
         }
 
-        const auto projectedPoint = projectPoint(tileProjector, circle.anchor);
+        const auto projectedPoint = projectPoint(tileProjector, circle.anchor, getElevation);
         const float tileUnitRadius = (circle.x2 - circle.x1) / 2;
         const float radius = tileUnitRadius * tileToViewport;
 
@@ -444,7 +450,7 @@ std::unordered_map<uint32_t, std::vector<IndexedSubfeature>> CollisionIndex::que
 
         // Skip already seen features.
         auto& seenFeatures = seenBuckets[feature.getBucketInstanceId()];
-        if (seenFeatures.find(feature.getIndex()) != seenFeatures.end()) continue;
+        if (seenFeatures.contains(feature.getIndex())) continue;
 
         if (!polygonIntersectsBox(gridQuery, bbox)) {
             continue;
@@ -457,9 +463,23 @@ std::unordered_map<uint32_t, std::vector<IndexedSubfeature>> CollisionIndex::que
     return result;
 }
 
-CollisionIndex::ProjectedAnchor CollisionIndex::projectAndGetPerspectiveRatio(const TileProjector& tileProjector,
-                                                                              const Point<float>& point) const {
-    return toViewport(tileProjector.project({point.x, point.y}));
+// The z of the projected point is the terrain elevation (exaggerated metres; the
+// projection matrix bakes pixelsPerMeter, as for the elevated symbol vertices), or
+// 0 without terrain. Without this, boxes are laid out where the label would sit at
+// sea level and the elevated label overlaps its neighbours on pitched terrain.
+namespace {
+vec4 elevatedPoint(const Point<float>& point, const SymbolElevationFn* getElevation) {
+    return {{point.x, point.y, getElevation ? (*getElevation)(point) : 0.0, 1}};
+}
+
+double elevationAt(const Point<float>& point, const SymbolElevationFn* getElevation) {
+    return getElevation ? (*getElevation)(point) : 0.0;
+}
+} // namespace
+
+CollisionIndex::ProjectedAnchor CollisionIndex::projectAndGetPerspectiveRatio(
+    const TileProjector& tileProjector, const Point<float>& point, const SymbolElevationFn* getElevation) const {
+    return toViewport(tileProjector.project({point.x, point.y}, elevationAt(point, getElevation)));
 }
 
 CollisionIndex::ProjectedAnchor CollisionIndex::toViewport(const ProjectedTilePoint& projected) const {
@@ -475,15 +495,19 @@ CollisionIndex::ProjectedAnchor CollisionIndex::toViewport(const ProjectedTilePo
             .occluded = projected.occluded};
 }
 
-Point<float> CollisionIndex::projectPoint(const TileProjector& tileProjector, const Point<float>& point) const {
-    const auto projected = tileProjector.project({point.x, point.y});
+Point<float> CollisionIndex::projectPoint(const TileProjector& tileProjector,
+                                          const Point<float>& point,
+                                          const SymbolElevationFn* getElevation) const {
+    const auto projected = tileProjector.project({point.x, point.y}, elevationAt(point, getElevation));
     const auto size = transformState.getSize();
     return Point<float>{static_cast<float>((((projected.point.x + 1) / 2) * size.width) + viewportPadding),
                         static_cast<float>((((-projected.point.y + 1) / 2) * size.height) + viewportPadding)};
 }
 
-Point<float> CollisionIndex::projectPoint(const mat4& posMatrix, const Point<float>& point) const {
-    vec4 p = {{point.x, point.y, 0, 1}};
+Point<float> CollisionIndex::projectPoint(const mat4& posMatrix,
+                                          const Point<float>& point,
+                                          const SymbolElevationFn* getElevation) const {
+    vec4 p = elevatedPoint(point, getElevation);
     matrix::transformMat4(p, p, posMatrix);
     auto size = transformState.getSize();
     return Point<float>{static_cast<float>((((p[0] / p[3] + 1) / 2) * size.width) + viewportPadding),
@@ -493,8 +517,9 @@ Point<float> CollisionIndex::projectPoint(const mat4& posMatrix, const Point<flo
 CollisionBoundaries CollisionIndex::getProjectedCollisionBoundaries(const mat4& posMatrix,
                                                                     Point<float> shift,
                                                                     float textPixelRatio,
-                                                                    const CollisionBox& box) const {
-    vec4 p = {{box.anchor.x, box.anchor.y, 0, 1}};
+                                                                    const CollisionBox& box,
+                                                                    const SymbolElevationFn* getElevation) const {
+    vec4 p = elevatedPoint(box.anchor, getElevation);
     matrix::transformMat4(p, p, posMatrix);
     const ProjectedTilePoint projected{
         .point = {p[0] / p[3], p[1] / p[3]}, .signedDistanceFromCamera = p[3], .occluded = false};
@@ -522,7 +547,8 @@ CollisionIndex::ProjectedBox CollisionIndex::projectCollisionBox(const Collision
                                                                  const bool rotateWithMap,
                                                                  const ProjectedAnchor& projectedPoint,
                                                                  const Point<float> shift,
-                                                                 const Point<float> translation) const {
+                                                                 const Point<float> translation,
+                                                                 const SymbolElevationFn* getElevation) const {
     const Point<float> anchor = box.anchor + translation;
     // These vectors hold for screen-space texts aligned with the viewport and for pitched texts aligned with the map.
     Point<float> vecEast{1, 0};
@@ -530,7 +556,7 @@ CollisionIndex::ProjectedBox CollisionIndex::projectCollisionBox(const Collision
 
     if (rotateWithMap && !pitchWithMap) {
         // Screen-space texts that stay east-west aligned.
-        const auto projectedEast = projectAndGetPerspectiveRatio(tileProjector, {anchor.x + 1, anchor.y});
+        const auto projectedEast = projectAndGetPerspectiveRatio(tileProjector, {anchor.x + 1, anchor.y}, getElevation);
         const float toEastX = projectedEast.point.x - projectedPoint.point.x;
         const float toEastY = projectedEast.point.y - projectedPoint.point.y;
         const float angle = std::atan(toEastY / toEastX) + (toEastX < 0 ? std::numbers::pi_v<float> : 0.f);
@@ -591,7 +617,7 @@ CollisionIndex::ProjectedBox CollisionIndex::projectCollisionBox(const Collision
     for (const auto& offset : offsets) {
         Point<float> point = basePoint + vecEast * offset.x + vecSouth * offset.y;
         if (pitchWithMap) {
-            const auto projected = projectAndGetPerspectiveRatio(tileProjector, point);
+            const auto projected = projectAndGetPerspectiveRatio(tileProjector, point, getElevation);
             anyPointVisible = anyPointVisible || !projected.occluded;
             point = projected.point;
         }

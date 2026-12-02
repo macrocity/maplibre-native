@@ -22,11 +22,13 @@
 #import "MLNShapeSource.h"
 #import "MLNSource.h"
 #import "MLNSource_Private.h"
+#import "MLNTerrain_Private.h"
 #import "MLNTileSource_Private.h"
 #import "MLNVectorTileSource_Private.h"
 
 #import "MLNAttributionInfo_Private.h"
 #import "MLNLoggingConfiguration_Private.h"
+#import "MLNStyleValue_Private.h"
 
 #include <mln/map/map.hpp>
 #include <mln/style/image.hpp>
@@ -37,6 +39,7 @@
 #include <mln/style/sources/raster_source.hpp>
 #include <mln/style/sources/vector_source.hpp>
 #include <mln/style/style.hpp>
+#include <mln/style/terrain.hpp>
 
 #import "NSDate+MLNAdditions.h"
 
@@ -533,6 +536,26 @@ const MLNExceptionName MLNRedundantSourceIdentifierException =
   return styleImage ? [[MLNImage alloc] initWithMLNStyleImage:*styleImage] : nil;
 }
 
+// MARK: Global state
+
+- (NSDictionary<NSString *, id> *)globalState {
+  const mln::GlobalStateMap state = self.rawStyle->getGlobalState();
+  NSMutableDictionary *globalState = [NSMutableDictionary dictionaryWithCapacity:state.size()];
+  for (const auto &property : state) {
+    globalState[@(property.first.c_str())] = MLNJSONObjectFromMBGLValue(property.second);
+  }
+  return [globalState copy];
+}
+
+- (void)setGlobalStateValue:(id)value forProperty:(NSString *)propertyName {
+  MLNLogDebug(@"Setting global state property: %@", propertyName);
+  try {
+    self.rawStyle->setGlobalStateProperty(propertyName.UTF8String, MLNValueFromJSONObject(value));
+  } catch (const std::runtime_error &err) {
+    [NSException raise:NSInternalInconsistencyException format:@"%s", err.what()];
+  }
+}
+
 // MARK: Style transitions
 
 - (void)setTransition:(MLNTransition)transition {
@@ -568,6 +591,26 @@ const MLNExceptionName MLNRedundantSourceIdentifierException =
   auto mbglLight = self.rawStyle->getLight();
   MLNLight *light = [[MLNLight alloc] initWithMBGLLight:mbglLight];
   return light;
+}
+
+// MARK: Style terrain
+
+- (void)setTerrain:(nullable MLNTerrain *)terrain {
+  MLNLogDebug(@"Setting terrain: %@", terrain);
+  if (!self.rawStyle->isLoaded()) {
+    MLNLogWarning(@"Setting terrain before the style has finished loading. Loading the style "
+                  @"replaces it. Wait for -mapView:didFinishLoadingStyle:.");
+  }
+  if (terrain) {
+    self.rawStyle->setTerrain(std::make_unique<mln::style::Terrain>(terrain.mbglTerrain));
+  } else {
+    self.rawStyle->setTerrain(nullptr);
+  }
+}
+
+- (nullable MLNTerrain *)terrain {
+  const mln::style::Terrain *mbglTerrain = self.rawStyle->getTerrain();
+  return mbglTerrain ? [[MLNTerrain alloc] initWithMBGLTerrain:*mbglTerrain] : nil;
 }
 
 - (NSString *)description {

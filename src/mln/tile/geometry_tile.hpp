@@ -41,11 +41,13 @@ public:
     void reset();
 
     std::unique_ptr<TileRenderData> createRenderData() override;
-    void setLayers(const std::vector<Immutable<style::LayerProperties>>&) override;
+    void setLayers(const std::vector<Immutable<style::LayerProperties>>&,
+                   std::shared_ptr<const GlobalStateMap>) override;
     void setShowCollisionBoxes(bool showCollisionBoxes) override;
     void setSubdivisionGranularity(const SubdivisionGranularitySetting&) override;
 
     void onGlyphsAvailable(GlyphMap, HBShapeRequests) override;
+    void onLateGlyphsAvailable() override;
     void onImagesAvailable(ImageMap, ImageMap, ImageVersionMap versionMap, uint64_t imageCorrelationID) override;
 
     void getGlyphs(GlyphDependencies);
@@ -58,10 +60,13 @@ public:
                                const TransformState&,
                                const std::unordered_map<std::string, const RenderLayer*>& layers,
                                const RenderedQueryOptions& options,
+                               const GlobalStateMap* globalState,
                                const mat4& projMatrix,
                                const SourceFeatureState& featureState) override;
 
-    void querySourceFeatures(std::vector<Feature>& result, const SourceQueryOptions&) override;
+    void querySourceFeatures(std::vector<Feature>& result,
+                             const SourceQueryOptions&,
+                             const GlobalStateMap* globalState) override;
 
     float getQueryPadding(const std::unordered_map<std::string, const RenderLayer*>&) override;
 

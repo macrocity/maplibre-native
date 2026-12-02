@@ -34,6 +34,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include <array>
+
 namespace mln {
 namespace mtl {
 
@@ -51,6 +53,7 @@ Context::~Context() noexcept {
         performCleanup();
 
         emptyVertexBuffer.reset();
+        dummyTexture.reset(); // before the resource check below, like the buffers
         tileVertexBuffer.reset();
         tileIndexBuffer.reset();
         clipMaskShader.reset();
@@ -72,6 +75,18 @@ Context::~Context() noexcept {
 #endif
         assert(stats.isZero());
     }
+}
+
+const gfx::Texture2DPtr& Context::getDummyTexture() {
+    if (!dummyTexture) {
+        dummyTexture = createTexture2D();
+        dummyTexture->setSamplerConfiguration({.filter = gfx::TextureFilterType::Nearest,
+                                               .wrapU = gfx::TextureWrapType::Clamp,
+                                               .wrapV = gfx::TextureWrapType::Clamp});
+        const std::array<uint8_t, 4> pixel{};
+        dummyTexture->upload(pixel.data(), Size{1, 1});
+    }
+    return dummyTexture;
 }
 
 void Context::beginFrame() {
@@ -189,7 +204,11 @@ UniqueShaderProgram Context::createProgram(shaders::BuiltIn shaderID,
     // Allows use of the [[invariant]] attribute on position outputs to
     // guarantee that the GPU performs the calculations the same way.
     // requires a check for iOS 14+
-    // options->setPreserveInvariance(true);
+#if MLN_WITH_PLUGINS
+    // Multi-pass plugin layers rely on it: a depth-only pass and a color pass of the
+    // same geometry come from separately compiled shaders.
+    options->setPreserveInvariance(true);
+#endif
 
     // TODO: Allow use of `LibraryOptimizationLevelSize` which "may also reduce compile time"
     // requires a check for iOS 16+
@@ -277,14 +296,21 @@ gfx::ShaderProgramBasePtr Context::getGenericShader(gfx::ShaderRegistry& shaders
     return std::static_pointer_cast<gfx::ShaderProgramBase>(std::move(shader));
 }
 
-TileLayerGroupPtr Context::createTileLayerGroup(int32_t layerIndex, std::size_t initialCapacity, std::string name) {
-    auto tileLayerGroup = std::make_shared<TileLayerGroup>(layerIndex, initialCapacity, std::move(name));
+TileLayerGroupPtr Context::createTileLayerGroup(int32_t layerIndex,
+                                                std::size_t initialCapacity,
+                                                std::string name,
+                                                bool renderToTerrain) {
+    auto tileLayerGroup = std::make_shared<TileLayerGroup>(
+        layerIndex, initialCapacity, std::move(name), renderToTerrain);
     tileLayerGroup->setObserver(observer);
     return tileLayerGroup;
 }
 
-LayerGroupPtr Context::createLayerGroup(int32_t layerIndex, std::size_t initialCapacity, std::string name) {
-    auto layerGroup = std::make_shared<LayerGroup>(layerIndex, initialCapacity, name);
+LayerGroupPtr Context::createLayerGroup(int32_t layerIndex,
+                                        std::size_t initialCapacity,
+                                        std::string name,
+                                        bool renderToTerrain) {
+    auto layerGroup = std::make_shared<LayerGroup>(layerIndex, initialCapacity, name, renderToTerrain);
     layerGroup->setObserver(observer);
     return layerGroup;
 }
@@ -297,8 +323,10 @@ gfx::DynamicTexturePtr Context::createDynamicTexture(Size size, gfx::TexturePixe
     return std::make_shared<DynamicTexture>(*this, size, pixelType);
 }
 
-RenderTargetPtr Context::createRenderTarget(const Size size, const gfx::TextureChannelDataType type) {
-    return std::make_shared<RenderTarget>(*this, size, type);
+RenderTargetPtr Context::createRenderTarget(const Size size,
+                                            const gfx::TextureChannelDataType type,
+                                            const bool stencil) {
+    return std::make_shared<RenderTarget>(*this, size, type, stencil);
 }
 
 void Context::resetState(gfx::DepthMode, gfx::ColorMode) {}
@@ -364,8 +392,8 @@ const auto clipMaskStencilMode = gfx::StencilMode{
     .depthFail = gfx::StencilOpType::Keep,
     .pass = gfx::StencilOpType::Replace,
 };
-const auto clipMaskDepthMode = gfx::DepthMode{.func = gfx::DepthFunctionType::Always,
-                                              .mask = gfx::DepthMaskType::ReadOnly};
+const auto clipMaskDepthMode = gfx::DepthMode{
+    .func = gfx::DepthFunctionType::Always, .mask = gfx::DepthMaskType::ReadOnly, .range = {0.0f, 1.0f}};
 } // namespace
 
 const MTLDepthStencilStatePtr& Context::clipMaskDepthStencilStateFor(const gfx::Renderable& renderable) {
@@ -504,7 +532,10 @@ bool Context::renderTileClippingMasks(gfx::RenderPass& renderPass,
                                    /*instanceCount=*/static_cast<NS::UInteger>(tileUBOs.size()));
 #else
     for (std::size_t ii = 0; ii < tileUBOs.size(); ++ii) {
-        encoder->setStencilReferenceValue(tileUBOs[ii].stencil_ref);
+        // Through the render pass so its cached reference value stays in step with the encoder;
+        // writing the encoder directly left the cache stale, and the next drawable whose
+        // reference equalled the stale value was drawn against the last mask's ID instead.
+        mtlRenderPass.setStencilReference(static_cast<int32_t>(tileUBOs[ii].stencil_ref));
         mtlRenderPass.bindVertex(*uboBuffer, /*offset=*/ii * uboSize, shaders::idClippingMaskUBO, /*size=*/uboSize);
         encoder->drawIndexedPrimitives(MTL::PrimitiveType::PrimitiveTypeTriangle,
                                        indexCount,
@@ -625,7 +656,7 @@ std::unique_ptr<gfx::OffscreenTexture> Context::createOffscreenTexture(Size size
 }
 
 std::unique_ptr<gfx::OffscreenTexture> Context::createOffscreenTexture(Size size, gfx::TextureChannelDataType type) {
-    return createOffscreenTexture(size, type, false, false);
+    return createOffscreenTexture(size, type, /*depth=*/true, /*stencil=*/false);
 }
 
 std::unique_ptr<gfx::RenderbufferResource> Context::createRenderbufferResource(gfx::RenderbufferPixelType, Size) {

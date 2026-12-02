@@ -144,9 +144,16 @@ public class MapLibreConstants {
   public static final float MINIMUM_PITCH = 0.0f;
 
   /**
-   * The highest maximum pitch a map may be given (`setMaxPitchPreference`). The core draws up to 85 degrees.
+   * The default maximum pitch level.
    */
-  public static final float MAXIMUM_PITCH = 85.0f;
+  public static final float MAXIMUM_PITCH = 60.0f;
+
+  /**
+   * The highest pitch a map is allowed to be set to via
+   * {@code setMaxPitchPreference}, matching maplibre-gl-js's maximum
+   * settable pitch. The core draws up to 85 degrees. The default maximum stays {@link #DEFAULT_MAX_PITCH}.
+   */
+  public static final float MAXIMUM_PITCH_LIMIT = 85.0f;
 
   /**
    * The maximum pitch of a map that sets none.

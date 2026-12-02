@@ -3,9 +3,11 @@
 #include <mln/style/layer.hpp>
 #include <mln/style/light.hpp>
 #include <mln/style/projection.hpp>
+#include <mln/style/terrain.hpp>
 #include <mln/style/source.hpp>
 #include <mln/style/style.hpp>
 #include <mln/style/style_impl.hpp>
+#include <mln/util/exception.hpp>
 #include <mln/util/instrumentation.hpp>
 
 namespace mln {
@@ -40,6 +42,10 @@ std::string Style::getURL() const {
     return impl->getURL();
 }
 
+bool Style::isLoaded() const {
+    return impl->loaded;
+}
+
 std::string Style::getName() const {
     return impl->getName();
 }
@@ -72,6 +78,19 @@ Light* Style::getLight() {
     return impl->getLight();
 }
 
+GlobalStateMap Style::getGlobalState() const {
+    return impl->getGlobalState();
+}
+
+void Style::setGlobalStateProperty(const std::string& name, const Value& value) {
+    if (!impl->loaded) {
+        throw util::MisuseException("Style is not done loading.");
+    }
+
+    impl->mutated = true;
+    impl->setGlobalStateProperty(name, value);
+}
+
 const Light* Style::getLight() const {
     return impl->getLight();
 }
@@ -86,6 +105,19 @@ Projection* Style::getProjection() {
 
 const Projection* Style::getProjection() const {
     return impl->getProjection();
+}
+
+void Style::setTerrain(std::unique_ptr<Terrain> terrain) {
+    impl->setTerrain(std::move(terrain));
+}
+
+Terrain* Style::getTerrain() {
+    impl->mutated = true;
+    return impl->getTerrain();
+}
+
+const Terrain* Style::getTerrain() const {
+    return impl->getTerrain();
 }
 
 std::optional<Image> Style::getImage(const std::string& name) const {

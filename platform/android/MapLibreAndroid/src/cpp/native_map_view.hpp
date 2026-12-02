@@ -221,6 +221,8 @@ public:
 
     jni::Local<jni::Object<LatLng>> latLngForPixel(JNIEnv&, jfloat, jfloat);
 
+    jni::Local<jni::Object<LatLng>> latLngForPixelAtCenterAltitude(JNIEnv&, jfloat, jfloat);
+
     void latLngsForPixels(JNIEnv&, const jni::Array<jdouble>&, jni::Array<jdouble>&, jfloat);
 
     jni::Local<jni::Array<jlong>> addPolylines(JNIEnv&, const jni::Array<jni::Object<Polyline>>&);
@@ -276,7 +278,19 @@ public:
                             const jni::String& featureId,
                             const jni::String& stateKey);
 
+    void setGlobalStateProperty(JNIEnv&, const jni::String& name, const jni::Object<gson::JsonElement>& value);
+
+    jni::Local<jni::Object<gson::JsonObject>> getGlobalState(JNIEnv&);
+
     jni::Local<jni::Object<Light>> getLight(JNIEnv&);
+
+    void setTerrain(JNIEnv&, const jni::String& sourceId, jni::jfloat exaggeration);
+
+    void removeTerrain(JNIEnv&);
+
+    jni::Local<jni::String> getTerrainSourceId(JNIEnv&);
+
+    jni::jfloat getTerrainExaggeration(JNIEnv&);
 
     jni::Local<jni::Array<jni::Object<Layer>>> getLayers(JNIEnv&);
 
@@ -327,6 +341,42 @@ public:
     void setTileLodScale(JNIEnv&, jni::jdouble);
 
     jni::jdouble getTileLodScale(JNIEnv&);
+
+    void setTerrainLoadMode(JNIEnv&, jni::jint);
+
+    jni::jint getTerrainLoadMode(JNIEnv&);
+
+    void anchorCenterOnTerrain(JNIEnv&);
+
+    jni::jboolean setCenterAltitudeKeepingView(JNIEnv&, jni::jdouble);
+
+    jni::jdouble getCenterAltitude(JNIEnv&);
+
+    void setFieldOfView(JNIEnv&, jni::jdouble);
+
+    jni::jdouble getFieldOfView(JNIEnv&);
+
+    void setCenterFromEye(JNIEnv&, jni::jdouble, jni::jdouble, jni::jdouble, jni::jdouble, jni::jdouble, jni::jdouble);
+
+    jni::jdouble getTerrainElevation(JNIEnv&, jni::jdouble, jni::jdouble);
+
+    void setTerrainSkirtLength(JNIEnv&, jni::jint);
+
+    jni::jint getTerrainSkirtLength(JNIEnv&);
+
+    void setTerrainHazeColor(JNIEnv&, jni::jint);
+
+    jni::jint getTerrainHazeColor(JNIEnv&);
+
+    void setTerrainHazeRange(JNIEnv&, jni::jfloat);
+
+    jni::jfloat getTerrainHazeRange(JNIEnv&);
+
+    void setCenterClampedToGround(JNIEnv&, jni::jboolean);
+
+    jni::jboolean getCenterClampedToGround(JNIEnv&);
+
+    void setDebugAboveGroundLog(JNIEnv&, jni::jboolean);
 
     void setTileLodPitchThreshold(JNIEnv&, jni::jdouble);
 
@@ -391,8 +441,6 @@ private:
     // Minimum texture size according to OpenGL ES 2.0 specification.
     int width = 64;
     int height = 64;
-
-    static constexpr auto annotationRequestTimeout = std::chrono::milliseconds(200);
 
     // Ensure these are initialised last
     std::unique_ptr<mln::Map> map;

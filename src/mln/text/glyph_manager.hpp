@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "harfbuzz.hpp"
 
@@ -25,7 +26,7 @@ struct HBShapeResult {
 
     std::shared_ptr<std::vector<HBShapeAdjust>> adjusts;
 
-    HBShapeResult() {}
+    HBShapeResult() = default;
 
     HBShapeResult(const std::u16string &str_, std::shared_ptr<std::vector<HBShapeAdjust>> adjusts_)
         : str(str_),
@@ -36,6 +37,8 @@ using HBShapeResults = std::map<FontStack, std::map<GlyphIDType, std::map<std::u
 class GlyphRequestor {
 public:
     virtual void onGlyphsAvailable(GlyphMap, HBShapeRequests) = 0;
+    // A range this requestor was answered without, because it failed to load, has loaded since.
+    virtual void onLateGlyphsAvailable() {}
 
 protected:
     virtual ~GlyphRequestor() = default;
@@ -66,7 +69,7 @@ public:
 
     Immutable<Glyph> getGlyph(const FontStack &, GlyphID);
 
-    void setFontFaces(std::shared_ptr<FontFaces> faces) { fontFaces = faces; }
+    void setFontFaces(std::shared_ptr<FontFaces> faces) { fontFaces = std::move(faces); }
 
     std::shared_ptr<HBShaper> getHBShaper(FontStack, GlyphIDType);
 
@@ -85,8 +88,11 @@ private:
 
     struct GlyphRequest {
         bool parsed = false;
+        bool failed = false;
         std::unique_ptr<AsyncRequest> req;
         std::unordered_map<GlyphRequestor *, std::shared_ptr<GlyphDependencies>> requestors;
+        // Requestors answered without this range because it failed to load.
+        std::vector<GlyphRequestor *> unanswered;
     };
 
     /// Glyphs drawn by the local rasterizer on a background thread, and who waits for them.

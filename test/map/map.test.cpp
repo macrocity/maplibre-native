@@ -10,8 +10,11 @@
 #include <mln/gfx/backend_scope.hpp>
 #include <mln/gfx/headless_frontend.hpp>
 #include <mln/gfx/shader_registry.hpp>
+#include <mln/layermanager/layer_manager.hpp>
 #include <mln/map/map_options.hpp>
+#include <mln/map/map_projection.hpp>
 #include <mln/math/log2.hpp>
+#include <mln/renderer/query.hpp>
 #include <mln/renderer/renderer.hpp>
 #include <mln/renderer/update_parameters.hpp>
 #include <mln/storage/file_source_manager.hpp>
@@ -19,6 +22,8 @@
 #include <mln/storage/network_status.hpp>
 #include <mln/storage/online_file_source.hpp>
 #include <mln/storage/resource_options.hpp>
+#include <mln/style/conversion/json.hpp>
+#include <mln/style/conversion/layer.hpp>
 #include <mln/style/expression/dsl.hpp>
 #include <mln/style/image_impl.hpp>
 #include <mln/style/image.hpp>
@@ -26,6 +31,7 @@
 #include <mln/style/layers/background_layer.hpp>
 #include <mln/style/layers/fill_layer.hpp>
 #include <mln/style/layers/line_layer.hpp>
+#include <mln/style/layers/location_indicator_layer.hpp>
 #include <mln/style/layers/raster_layer.hpp>
 #include <mln/style/layers/symbol_layer.hpp>
 #include <mln/style/projection.hpp>
@@ -43,6 +49,7 @@
 #include <mln/util/io.hpp>
 #include <mln/util/logging.hpp>
 #include <mln/util/run_loop.hpp>
+#include <mln/util/timer.hpp>
 
 #include <atomic>
 
@@ -363,6 +370,95 @@ TEST(Map, CameraToLatLngBoundsUnwrappedCrossDateLine) {
     ASSERT_TRUE(test.map.latLngBoundsForCameraUnwrapped(camera).crossesAntimeridian());
 }
 
+TEST(Map, PixelForLatLngWithTheCenterPastTheAntimeridian) {
+    MapTest<> test;
+    test.map.setSize({512, 512});
+    test.map.setBounds(BoundOptions().withLatLngBounds(LatLngBounds::hull({-10.0, 170.0}, {10.0, 190.0})));
+    test.map.jumpTo(CameraOptions().withCenter(LatLng{0.0, 181.0}).withZoom(4.0));
+    ASSERT_NEAR(181.0, test.map.getCameraOptions().center->longitude(), 1e-9);
+
+    // A degree is 512 * 2^4 / 360 pixels at zoom 4.
+    const double degree = 512.0 * 16.0 / 360.0;
+    const MapProjection projection(test.map);
+    for (const auto& [longitude, x] : {std::pair{179.0, 256.0 - 2 * degree}, std::pair{-179.5, 256.0 - 0.5 * degree}}) {
+        EXPECT_NEAR(x, test.map.pixelForLatLng({0.0, longitude}).x, 1e-6) << longitude;
+        EXPECT_NEAR(x, projection.pixelForLatLng({0.0, longitude}).x, 1e-6) << longitude;
+    }
+}
+
+// https://github.com/maplibre/maplibre-native/issues/3580
+// iOS ends a pan with a moveBy that has a duration while the gesture is still in progress. Across the antimeridian the
+// move starts a world away, and annotation views placed through pixelForLatLng vanished until the center crossed.
+TEST(Map, PixelForLatLngDuringAFlingAcrossTheAntimeridian) {
+    MapTest<> test{1, MapMode::Continuous};
+    test.map.setSize({512, 512});
+    test.map.jumpTo(CameraOptions().withCenter(LatLng{0.0, 179.0}).withZoom(4.0));
+
+    const double degree = 512.0 * 16.0 / 360.0;
+    test.map.setGestureInProgress(true);
+    test.map.moveBy({-2.0 * degree, 0.0}, AnimationOptions(Seconds(10)));
+    const double center = test.map.getCameraOptions().center->longitude();
+    ASSERT_LT(center, -180.0);
+
+    const MapProjection projection(test.map);
+    for (const auto& [longitude, nearest] : {std::pair{179.5, -180.5}, std::pair{-179.5, -179.5}}) {
+        const double x = 256.0 + (nearest - center) * degree;
+        EXPECT_NEAR(x, test.map.pixelForLatLng({0.0, longitude}).x, 1e-6) << longitude;
+        EXPECT_NEAR(x, projection.pixelForLatLng({0.0, longitude}).x, 1e-6) << longitude;
+    }
+}
+
+TEST(Map, LatLngForPixelUnwrapped) {
+    MapTest<> test;
+    test.map.setSize({2048, 512});
+
+    test.map.jumpTo(CameraOptions().withCenter(LatLng{0.0, 0.0}).withZoom(0.0));
+    const auto left = test.map.latLngForPixel({0.0, 256.0}, LatLng::Unwrapped);
+    const auto right = test.map.latLngForPixel({2048.0, 256.0}, LatLng::Unwrapped);
+    EXPECT_NEAR(-720.0, left.longitude(), 1e-4);
+    EXPECT_NEAR(720.0, right.longitude(), 1e-4);
+    EXPECT_NEAR(0.0, test.map.latLngForPixel({0.0, 256.0}).longitude(), 1e-4);
+    EXPECT_NEAR(0.0, test.map.latLngForPixel({2048.0, 256.0}).longitude(), 1e-4);
+
+    test.map.jumpTo(CameraOptions().withCenter(LatLng{0.0, 180.0}).withZoom(4.0));
+    const auto west = test.map.latLngForPixel({0.0, 256.0}, LatLng::Unwrapped);
+    const auto east = test.map.latLngForPixel({2048.0, 256.0}, LatLng::Unwrapped);
+    EXPECT_NEAR(-225.0, west.longitude(), 1e-4);
+    EXPECT_NEAR(-135.0, east.longitude(), 1e-4);
+    EXPECT_NEAR(135.0, test.map.latLngForPixel({0.0, 256.0}).longitude(), 1e-4);
+    EXPECT_NEAR(-135.0, test.map.latLngForPixel({2048.0, 256.0}).longitude(), 1e-4);
+    EXPECT_NEAR(90.0, east.longitude() - west.longitude(), 1e-4);
+
+    const auto both = test.map.latLngsForPixels({{0.0, 256.0}, {2048.0, 256.0}}, LatLng::Unwrapped);
+    ASSERT_EQ(2u, both.size());
+    EXPECT_DOUBLE_EQ(west.longitude(), both[0].longitude());
+    EXPECT_DOUBLE_EQ(east.longitude(), both[1].longitude());
+
+    const MapProjection projection(test.map);
+    EXPECT_DOUBLE_EQ(east.longitude(), projection.latLngForPixel({2048.0, 256.0}, LatLng::Unwrapped).longitude());
+    EXPECT_NEAR(-135.0, projection.latLngForPixel({2048.0, 256.0}).longitude(), 1e-4);
+}
+
+// A zoom around a point keeps the place under it. Across the antimeridian the center comes back wrapped, as GL JS's
+// setLocationAtPoint leaves it, or pixelForLatLng puts every place a world away.
+TEST(Map, PixelForLatLngAfterZoomAroundAPointAcrossTheAntimeridian) {
+    MapTest<> test;
+    test.map.setSize({256, 256});
+    test.map.jumpTo(CameraOptions().withCenter(LatLng{0.0, 179.9}).withZoom(5.0));
+
+    const ScreenCoordinate anchor{230.0, 128.0};
+    const LatLng place = test.map.latLngForPixel(anchor);
+    test.map.jumpTo(CameraOptions().withZoom(6.0).withAnchor(anchor));
+
+    EXPECT_LE(std::abs(test.map.getCameraOptions().center->longitude()), 180.0);
+    const ScreenCoordinate point = test.map.pixelForLatLng(place);
+    EXPECT_NEAR(anchor.x, point.x, 1e-6);
+    EXPECT_NEAR(anchor.y, point.y, 1e-6);
+    const ScreenCoordinate projected = MapProjection(test.map).pixelForLatLng(place);
+    EXPECT_NEAR(anchor.x, projected.x, 1e-6);
+    EXPECT_NEAR(anchor.y, projected.y, 1e-6);
+}
+
 TEST(Map, Offline) {
     MapTest<MainResourceLoader> test{":memory:", "."};
 
@@ -414,6 +510,78 @@ TEST(Map, SetStyleDefaultCamera) {
     test.map.jumpTo(test.map.getStyle().getDefaultCamera());
     camera = test.map.getCameraOptions();
     EXPECT_DOUBLE_EQ(*camera.zoom, 0.5);
+}
+
+// The terrain skirt setting is a per-map render option, not a style property, so it reaches
+// the renderer on UpdateParameters. Assert both ends: the accessor round-trips and the value
+// actually rides along to the frontend.
+// The map centre rides a plane at the centre altitude, not sea level. Driving the free camera
+// (an FPV/flight camera over terrain does this every frame) used to re-derive the centre from
+// the z = 0 intersection, which both zeroed the altitude and teleported the centre.
+TEST(Map, FreeCameraPreservesCentreAltitude) {
+    MapTest<> test;
+    test.map.getStyle().loadJSON(util::read_file("test/fixtures/api/empty.json"));
+
+    const LatLng center{47.2692, 11.4041};
+    test.map.jumpTo(CameraOptions().withCenter(center).withZoom(13.0).withPitch(60.0));
+    test.map.jumpTo(CameraOptions().withCenterAltitude(1500.0));
+    test.runLoop.runOnce();
+    test.frontend.render(test.map);
+
+    const auto before = test.map.getCameraOptions({});
+    ASSERT_TRUE(before.centerAltitude.has_value());
+    ASSERT_DOUBLE_EQ(*before.centerAltitude, 1500.0);
+
+    // Nudge the camera so setFreeCameraOptions sees a real change and re-derives the state;
+    // an unchanged round trip is a no-op and would prove nothing.
+    auto freeCamera = test.map.getFreeCameraOptions();
+    ASSERT_TRUE(freeCamera.position.has_value());
+    auto position = *freeCamera.position;
+    position[2] *= 1.000001;
+    freeCamera.position = position;
+    test.map.setFreeCameraOptions(freeCamera);
+    test.runLoop.runOnce();
+    test.frontend.render(test.map);
+
+    const auto after = test.map.getCameraOptions({});
+    ASSERT_TRUE(after.centerAltitude.has_value());
+    // The altitude survives rather than collapsing to sea level.
+    EXPECT_NEAR(*after.centerAltitude, 1500.0, 1.0);
+    // And the centre stays put instead of jumping to where the ray met sea level, which for
+    // this camera was some 2.6 km north.
+    EXPECT_NEAR(after.center->latitude(), before.center->latitude(), 1e-4);
+    EXPECT_NEAR(after.center->longitude(), before.center->longitude(), 1e-4);
+    EXPECT_NEAR(*after.zoom, *before.zoom, 1e-3);
+}
+
+TEST(Map, TerrainSkirtLength) {
+    class ForwardingHeadlessFrontend : public HeadlessFrontend {
+    public:
+        using HeadlessFrontend::HeadlessFrontend;
+        ~ForwardingHeadlessFrontend() override = default;
+        void update(std::shared_ptr<UpdateParameters> params) override {
+            lastSkirtLength = params->terrainSkirtLength;
+            HeadlessFrontend::update(std::move(params));
+        }
+        std::optional<TerrainSkirtLength> lastSkirtLength;
+    };
+
+    MapTest<StubFileSource, ForwardingHeadlessFrontend> test;
+    EXPECT_EQ(test.map.getTerrainSkirtLength(), TerrainSkirtLength::Auto);
+
+    test.map.getStyle().loadJSON(util::read_file("test/fixtures/api/empty.json"));
+    test.map.setTerrainSkirtLength(TerrainSkirtLength::None);
+    EXPECT_EQ(test.map.getTerrainSkirtLength(), TerrainSkirtLength::None);
+
+    test.runLoop.runOnce();
+    test.frontend.render(test.map);
+    ASSERT_TRUE(test.frontend.lastSkirtLength.has_value());
+    EXPECT_EQ(*test.frontend.lastSkirtLength, TerrainSkirtLength::None);
+
+    test.map.setTerrainSkirtLength(TerrainSkirtLength::Auto);
+    test.runLoop.runOnce();
+    test.frontend.render(test.map);
+    EXPECT_EQ(*test.frontend.lastSkirtLength, TerrainSkirtLength::Auto);
 }
 
 TEST(Map, ProjectionMode) {
@@ -1008,6 +1176,23 @@ TEST(Map, GlobeImageSourceBelowZoomZero) {
     ASSERT_NEAR(-1.5, test.map.getCameraOptions().zoom.value(), 1e-9);
     const auto image = test.frontend.render(test.map).image;
     EXPECT_EQ(test.frontend.getSize().width, image.size.width);
+}
+
+// https://github.com/maplibre/maplibre-native/pull/4753
+// An image source wholly beyond the latitudes Web Mercator can show has an
+// empty tile cover, which used to crash RenderImageSource::update.
+TEST(Map, ImageSourceBeyondMercatorLatitudes) {
+    MapTest<> test{1, MapMode::Continuous};
+    test.map.getStyle().loadJSON(util::read_file("test/fixtures/api/empty.json"));
+
+    auto source = std::make_unique<ImageSource>("image",
+                                                std::array<LatLng, 4>{{{88, -10}, {88, 10}, {86, 10}, {86, -10}}});
+    source->setImage(PremultipliedImage({4, 4}));
+    test.map.getStyle().addSource(std::move(source));
+    test.map.getStyle().addLayer(std::make_unique<RasterLayer>("image", "image"));
+
+    // Passes, if rendering a frame doesn't crash.
+    test.frontend.renderFrame();
 }
 
 // https://github.com/mapbox/mapbox-gl-native/issues/15342
@@ -2279,6 +2464,103 @@ TEST(Map, FeatureStateChangesRenderedStyle) {
     }
 }
 
+static std::size_t countGreenPixels(const PremultipliedImage& image) {
+    std::size_t greenPixels = 0;
+    for (std::size_t i = 0; i < image.bytes(); i += image.channels) {
+        if (image.data[i] < 40 && image.data[i + 1] > 200 && image.data[i + 2] < 40) {
+            ++greenPixels;
+        }
+    }
+    return greenPixels;
+}
+
+TEST(Map, LocationIndicatorAccuracyColorsTransition) {
+    if (!LayerManager::get()->hasLayerType("location-indicator")) {
+        GTEST_SKIP() << "location-indicator layer is not registered on this platform";
+    }
+
+    MapTest<> test{1, MapMode::Continuous};
+    test.map.getStyle().loadJSON(R"STYLE({
+      "version": 8,
+      "sources": {},
+      "layers": [{
+        "id": "location",
+        "type": "location-indicator",
+        "paint": {
+          "location": [0, 0, 0],
+          "accuracy-radius": 100,
+          "accuracy-radius-color": "blue",
+          "accuracy-radius-border-color": "white"
+        }
+      }]
+    })STYLE");
+    test.map.jumpTo(CameraOptions().withCenter(LatLng{0, 0}).withZoom(16));
+
+    const auto renderUntilIdle = [&] {
+        bool idle = false;
+        util::Timer timeout;
+        timeout.start(std::chrono::seconds(5), Duration::zero(), [&] { test.runLoop.stop(); });
+        test.observer.didFinishRenderingFrameCallback = [&](MapObserver::RenderFrameStatus status) {
+            if (status.mode == MapObserver::RenderMode::Full && !status.needsRepaint) {
+                idle = true;
+                test.runLoop.stop();
+            }
+        };
+        test.runLoop.run();
+        test.observer.didFinishRenderingFrameCallback = {};
+        return idle;
+    };
+    const auto centerChannel = [](const PremultipliedImage& image, std::size_t channel) {
+        return image.data[(image.size.height / 2 * image.size.width + image.size.width / 2) * 4 + channel];
+    };
+
+    const auto readImage = [&] {
+        gfx::BackendScope scope{*test.frontend.getBackend()};
+        return test.frontend.readStillImage();
+    };
+
+    ASSERT_TRUE(renderUntilIdle());
+    const auto initial = readImage();
+    ASSERT_GT(centerChannel(initial, 2), 240);
+    ASSERT_LT(centerChannel(initial, 0), 10);
+
+    auto* layer = static_cast<LocationIndicatorLayer*>(test.map.getStyle().getLayer("location"));
+    ASSERT_NE(layer, nullptr);
+    TransitionOptions transition;
+    transition.duration = std::chrono::milliseconds(100);
+    layer->setAccuracyRadiusColorTransition(transition);
+    layer->setAccuracyRadiusBorderColorTransition(transition);
+    layer->setAccuracyRadiusColor(Color::red());
+    layer->setAccuracyRadiusBorderColor(Color{0, 1, 0, 1});
+
+    ASSERT_TRUE(renderUntilIdle());
+    const auto result = readImage();
+    EXPECT_GT(centerChannel(result, 0), 240);
+    EXPECT_LT(centerChannel(result, 2), 10);
+    EXPECT_GT(countGreenPixels(result), 0u) << "The accuracy border should finish transitioning to green";
+}
+
+TEST(Map, RenderingStatisticsTrackDrawsAcrossFrames) {
+    MapTest<> test;
+    test.map.getStyle().loadJSON(R"({"version":8,"sources":{"points":{"type":"geojson","data":{
+        "type":"Point","coordinates":[0,0]}}},"layers":[{"id":"circle","type":"circle","source":"points"}]})");
+    const auto first = test.frontend.render(test.map).stats;
+    ASSERT_GT(first.numFrames, 0);
+    ASSERT_GT(first.numDrawCalls, 0);
+    EXPECT_GE(first.totalDrawCalls, first.numDrawCalls);
+
+    const auto second = test.frontend.render(test.map).stats;
+    EXPECT_EQ(first.numFrames + 1, second.numFrames);
+    EXPECT_GT(second.numDrawCalls, 0);
+    EXPECT_EQ(first.totalDrawCalls + second.numDrawCalls, second.totalDrawCalls);
+
+    test.map.getStyle().getLayer("circle")->setVisibility(VisibilityType::None);
+    const auto empty = test.frontend.render(test.map).stats;
+    EXPECT_EQ(second.numFrames + 1, empty.numFrames);
+    EXPECT_EQ(0, empty.numDrawCalls);
+    EXPECT_EQ(second.totalDrawCalls, empty.totalDrawCalls);
+}
+
 TEST(Map, LocationIndicatorWithoutImages) {
     MapTest<> test;
     test.map.getStyle().loadJSON(R"STYLE({
@@ -2294,4 +2576,82 @@ TEST(Map, LocationIndicatorWithoutImages) {
 
     // Neither the accuracy circle nor any image should produce a draw call.
     EXPECT_EQ(test.frontend.render(test.map).stats.numDrawCalls, 0);
+}
+
+TEST(Map, TileSelectionOptionsPublishUpdates) {
+    util::RunLoop loop;
+    class Frontend final : public RendererFrontend {
+    public:
+        std::shared_ptr<UpdateParameters> parameters;
+        TaggedScheduler scheduler{Scheduler::GetBackground(), {}};
+        void reset() override {}
+        void setObserver(RendererObserver&) override {}
+        void update(std::shared_ptr<UpdateParameters> value) override { parameters = std::move(value); }
+        const TaggedScheduler& getThreadPool() const override { return scheduler; }
+    } frontend;
+    StubMapObserver observer;
+    MapAdapter map{
+        frontend, observer, std::make_shared<StubFileSource>(), MapOptions().withMapMode(MapMode::Continuous)};
+    map.getStyle().loadJSON(R"({"version":8,"sources":{},"layers":[]})");
+    ASSERT_TRUE(frontend.parameters);
+
+    const auto check = [&](auto setter, auto member, auto value) {
+        const auto before = frontend.parameters;
+        (map.*setter)(value);
+        EXPECT_NE(before, frontend.parameters);
+        EXPECT_EQ(value, frontend.parameters.get()->*member);
+        const auto after = frontend.parameters;
+        (map.*setter)(value);
+        EXPECT_EQ(after, frontend.parameters);
+    };
+    check(&Map::setPrefetchZoomDelta, &UpdateParameters::prefetchZoomDelta, uint8_t{2});
+    check(&Map::setTileLodMinRadius, &UpdateParameters::tileLodMinRadius, 4.0);
+    check(&Map::setTileLodScale, &UpdateParameters::tileLodScale, 2.0);
+    check(&Map::setTileLodPitchThreshold, &UpdateParameters::tileLodPitchThreshold, 0.5);
+    check(&Map::setTileLodZoomShift, &UpdateParameters::tileLodZoomShift, 1.0);
+    check(&Map::setTileLodMode, &UpdateParameters::tileLodMode, TileLodMode::Distance);
+}
+
+TEST(Map, TileDrawsItsMissingTextOnceTheGlyphRangeLoads) {
+    MapTest<> test;
+    bool fail = true;
+    test.fileSource->glyphsResponse = [&](const Resource&) {
+        Response response;
+        if (fail) {
+            response.error = std::make_unique<Response::Error>(Response::Error::Reason::Other,
+                                                               "Failed by the test case");
+        } else {
+            response.data = std::make_shared<std::string>(util::read_file("test/fixtures/resources/glyphs.pbf"));
+        }
+        return response;
+    };
+
+    test.map.getStyle().loadJSON(R"({
+      "version": 8,
+      "glyphs": "local://glyphs/{fontstack}/{range}.pbf",
+      "sources": {
+        "a": {"type": "geojson", "data": {"type": "Point", "coordinates": [-60, 0]}},
+        "b": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}
+      },
+      "layers": [
+        {"id": "a", "type": "symbol", "source": "a", "layout": {"text-field": "a", "text-font": ["Test Stack"]}},
+        {"id": "b", "type": "symbol", "source": "b", "layout": {"text-field": "a", "text-font": ["Test Stack"]}}
+      ]
+    })");
+
+    // Source "a"'s tile is laid out while the glyph range fails to load, and the still render fails.
+    EXPECT_ANY_THROW(test.frontend.render(test.map));
+
+    // Source "b"'s new tile needs the range too, so the next still render waits until it loads.
+    fail = false;
+    static_cast<GeoJSONSource*>(test.map.getStyle().getSource("b"))->setGeoJSON(Geometry<double>{Point<double>{60, 0}});
+    test.frontend.render(test.map);
+
+    const auto size = test.frontend.getSize();
+    const ScreenBox screen{{0, 0}, {static_cast<double>(size.width), static_cast<double>(size.height)}};
+    const auto drawn = [&](const std::string& layer) {
+        return test.frontend.getRenderer()->queryRenderedFeatures(screen, {std::vector<std::string>{layer}}).size();
+    };
+    EXPECT_EQ(drawn("b"), 1u);
+    EXPECT_EQ(drawn("a"), 1u);
 }

@@ -48,8 +48,16 @@ void CollisionLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintParam
         const auto anchor = data.translateAnchor;
         constexpr bool nearClipped = false;
         constexpr bool inViewportPixelUnits = false;
-        const auto projection = getProjectionData(
-            tileID, parameters, translate, anchor, nearClipped, inViewportPixelUnits, drawable);
+        // Collision debug boxes are never draped
+        const auto projection = getProjectionData(tileID,
+                                                  parameters,
+                                                  translate,
+                                                  anchor,
+                                                  nearClipped,
+                                                  inViewportPixelUnits,
+                                                  drawable,
+                                                  /*aligned=*/false,
+                                                  /*renderToTerrain=*/false);
         const auto& matrix = projection.fallbackMatrix;
         const auto projectionUBO = toProjectionUBO(projection);
 

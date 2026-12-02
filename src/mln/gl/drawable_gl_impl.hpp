@@ -62,8 +62,12 @@ struct DrawableGL::DrawSegmentGL final : public gfx::Drawable::DrawSegment {
 
     VertexArrayBindingCache vertexArrayBindings;
 
+    std::uint64_t getIndexBufferSerial() const { return indexBufferSerial; }
+    void setIndexBufferSerial(std::uint64_t value) { indexBufferSerial = value; }
+
 protected:
     VertexArray vertexArray;
+    std::uint64_t indexBufferSerial = 0;
 };
 
 } // namespace gl

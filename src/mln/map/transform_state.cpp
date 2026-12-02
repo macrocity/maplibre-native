@@ -58,11 +58,12 @@ void TransformState::setProperties(const TransformStateProperties& properties) {
     if (properties.y) {
         setY(*properties.y);
     }
-    if (properties.z) {
-        setZ(*properties.z);
-    }
     if (properties.scale) {
         setScale(*properties.scale);
+    }
+    // After the scale: z is in pixels at the scale it comes with.
+    if (properties.z) {
+        setZ(*properties.z);
     }
     if (properties.bearing) {
         setBearing(*properties.bearing);
@@ -206,7 +207,7 @@ void TransformState::getProjMatrix(mat4& projMatrix, uint16_t nearZ, bool aligne
     // Make sure the camera state is up-to-date
     updateCameraState();
 
-    mat4 worldToCamera = camera.getWorldToCamera(scale, viewportMode == ViewportMode::FlippedY);
+    mat4 worldToCamera = camera.getWorldToCamera(scale, viewportMode == ViewportMode::FlippedY, getLatLng().latitude());
     mat4 cameraToClip = camera.getCameraToClipPerspective(
         getFieldOfView(), static_cast<double>(size.width) / size.height, nearZ, farZ);
 
@@ -311,11 +312,18 @@ void TransformState::updateStateFromCamera() {
 
     // Compute zoom level from the camera altitude
     const double centerDistance = getCameraToCenterDistance();
+    // The centre sits on the plane at the current centre altitude, not at sea level.
+    // Intersecting the view ray with z = 0 instead would drop the centre to sea level and
+    // zero the altitude, so a get/setFreeCameraOptions round trip moved the map - visible
+    // as a jump the moment anything drove the free camera over raised terrain.
+    const double worldSz = Projection::worldSize(scale);
+    const double planeZ = worldSz > 0.0 ? z / worldSz : 0.0;
+    const double heightAbovePlane = position[2] - planeZ;
     double zoom;
     double travel;
-    if (dz < -1.0e-9 && position[2] > 1.0e-9 && newPitch <= maxMercatorHorizonAngle) {
-        zoom = util::log2(centerDistance / (position[2] / std::cos(newPitch) * util::tileSize_D));
-        travel = -position[2] / dz;
+    if (dz < -1.0e-9 && heightAbovePlane > 1.0e-9 && newPitch <= maxMercatorHorizonAngle) {
+        zoom = util::log2(centerDistance / (heightAbovePlane / std::cos(newPitch) * util::tileSize_D));
+        travel = -heightAbovePlane / dz;
     } else {
         zoom = 14;
         const double newScale = util::clamp(std::pow(2.0, zoom), min_scale, max_scale);
@@ -326,6 +334,7 @@ void TransformState::updateStateFromCamera() {
     const Point<double> mercatorPoint = {position[0] + dx * travel, position[1] + dy * travel};
     setLatLngZoom(latLngFromMercator(mercatorPoint), std::min(zoom, scaleZoom(max_scale)));
 
+    // Lands back on planeZ by construction, so the centre altitude survives the round trip.
     const double mercatorZ = position[2] + dz * travel;
     double alt_m = mercatorZ * Projection::getMetersPerPixelAtLatitude(getLatLng().latitude(), 0) * util::tileSize_D;
     setCenterAltitude(alt_m);
@@ -580,8 +589,16 @@ LatLng TransformState::getLatLng(LatLng::WrapMode wrapMode) const {
     return {util::rad2deg(2 * std::atan(std::exp(y / Cc)) - 0.5 * pi), -x / Bc, wrapMode};
 }
 
+LatLng TransformState::latLngNearCenter(const LatLng& latLng) const {
+    const LatLng center = getLatLng();
+    const LatLng wrappedCenter = center.wrapped();
+    LatLng nearest = latLng.wrapped();
+    nearest.unwrapForShortestPath(wrappedCenter);
+    return {nearest.latitude(), nearest.longitude() + center.longitude() - wrappedCenter.longitude()};
+}
+
 double TransformState::getCenterAltitude() const {
-    return z * Projection::getMetersPerPixelAtLatitude(getLatLng().latitude(), getZoom());
+    return altitudeMeters;
 }
 
 double TransformState::pixel_x() const {
@@ -705,6 +722,7 @@ double TransformState::getScale() const {
 void TransformState::setScale(double val) {
     if (scale != val) {
         scale = val;
+        updateZ();
         requestMatricesUpdate = true;
     }
 }
@@ -729,6 +747,7 @@ double TransformState::getY() const {
 void TransformState::setY(double val) {
     if (y != val) {
         y = val;
+        updateZ();
         requestMatricesUpdate = true;
     }
 }
@@ -740,8 +759,15 @@ double TransformState::getZ() const {
 void TransformState::setZ(double val) {
     if (z != val) {
         z = val;
+        altitudeMeters = z * Projection::getMetersPerPixelAtLatitude(getLatLng().latitude(), getZoom());
         requestMatricesUpdate = true;
     }
+}
+
+void TransformState::updateZ() {
+    // The centre's altitude is a height in metres: a zoom or a move north keeps it, and only
+    // its size in pixels changes. Kept as pixels, a zoom would lift or sink it.
+    z = altitudeMeters / Projection::getMetersPerPixelAtLatitude(getLatLng().latitude(), getZoom());
 }
 
 // MARK: - Rotation
@@ -864,16 +890,21 @@ ScreenCoordinate TransformState::latLngToScreenCoordinate(const LatLng& latLng) 
 }
 
 ScreenCoordinate TransformState::latLngToScreenCoordinate(const LatLng& latLng, vec4& p) const {
+    return latLngToScreenCoordinate(latLng, 0.0, p);
+}
+
+ScreenCoordinate TransformState::latLngToScreenCoordinate(const LatLng& latLng, double elevationMeters, vec4& p) const {
     if (size.isEmpty()) {
         return {};
     }
 
     if (isGlobeRendering()) {
+        // The globe projects onto the sphere's surface: it does not lift a point by its terrain elevation.
         return VerticalPerspectiveProjection::latLngToScreenCoordinate(*this, latLng, p);
     }
 
     Point<double> pt = projection->project(latLng, scale) / util::tileSize_D;
-    vec4 c = {{pt.x, pt.y, 0, 1}};
+    vec4 c = {{pt.x, pt.y, elevationMeters, 1}};
     matrix::transformMat4(p, c, getCoordMatrix());
     return {p[0] / p[3], size.height - p[1] / p[3]};
 }
@@ -887,7 +918,9 @@ bool TransformState::isLocationOccluded(const LatLng& latLng) const {
     return plane[0] * surface[0] + plane[1] * surface[1] + plane[2] * surface[2] + plane[3] < 0.0;
 }
 
-TileCoordinate TransformState::screenCoordinateToTileCoordinate(const ScreenCoordinate& point, uint8_t atZoom) const {
+TileCoordinate TransformState::screenCoordinateToTileCoordinate(const ScreenCoordinate& point,
+                                                                uint8_t atZoom,
+                                                                double targetZ) const {
     if (size.isEmpty()) {
         return {.p = {}, .z = 0};
     }
@@ -896,6 +929,7 @@ TileCoordinate TransformState::screenCoordinateToTileCoordinate(const ScreenCoor
         // The ground under the pixel in tiles of `atZoom`, as below: the world is 2^atZoom tiles wide, whatever the
         // camera's zoom. Measuring it at the camera's scale put a query box 2^zoom times too far from the origin, so
         // it missed every rendered tile and the feature query found no line, fill or circle.
+        // The globe unprojects onto the sphere's surface; `targetZ` (a terrain elevation) is not applied on it.
         const LatLng ground = VerticalPerspectiveProjection::screenCoordinateToLatLng(*this, point, LatLng::Unwrapped);
         // The globe keeps each tile at the wrap nearest to the center, so a point past the antimeridian keeps its
         // longitude within half a world of the center rather than jumping to the far edge of the world.
@@ -906,13 +940,11 @@ TileCoordinate TransformState::screenCoordinateToTileCoordinate(const ScreenCoor
         return {.p = Projection::project(nearCenter, static_cast<int32_t>(atZoom)), .z = static_cast<double>(atZoom)};
     }
 
-    float targetZ = 0;
-
     double flippedY = size.height - point.y;
 
     // since we don't know the correct projected z value for the point,
     // unproject two points to get a line and then find the point on that
-    // line with z=0
+    // line with z=targetZ
 
     vec4 coord0;
     vec4 coord1;
@@ -940,6 +972,16 @@ LatLng TransformState::screenCoordinateToLatLng(const ScreenCoordinate& point, L
         return VerticalPerspectiveProjection::screenCoordinateToLatLng(*this, point, wrapMode);
     }
     auto coord = screenCoordinateToTileCoordinate(point, 0);
+    return projection->unproject(coord.p, 1. / util::tileSize_D, wrapMode);
+}
+
+LatLng TransformState::screenCoordinateToLatLng(const ScreenCoordinate& point,
+                                                double elevationMeters,
+                                                LatLng::WrapMode wrapMode) const {
+    if (isGlobeRendering()) {
+        return VerticalPerspectiveProjection::screenCoordinateToLatLng(*this, point, wrapMode);
+    }
+    auto coord = screenCoordinateToTileCoordinate(point, 0, elevationMeters);
     return projection->unproject(coord.p, 1. / util::tileSize_D, wrapMode);
 }
 
@@ -1152,8 +1194,12 @@ void TransformState::moveLatLng(const LatLng& latLng, const ScreenCoordinate& an
     }
     auto centerCoord = Projection::project(getLatLng(LatLng::Unwrapped), scale);
     auto latLngCoord = Projection::project(latLng, scale);
-    auto anchorCoord = Projection::project(screenCoordinateToLatLng(anchor), scale);
-    setLatLngZoom(Projection::unproject(centerCoord + latLngCoord - anchorCoord, scale), getZoom());
+    // The anchor on the plane at the centre's altitude: the ground being looked at over
+    // terrain (sea level without it), the same plane the anchor's latLng was taken on.
+    auto anchorCoord = Projection::project(screenCoordinateToLatLng(anchor, getCenterAltitude()), scale);
+    const LatLng center = Projection::unproject(centerCoord + latLngCoord - anchorCoord, scale);
+    // Wrapped, as easeTo and GL JS's setLocationAtPoint leave it, unless bounds keep it in their range.
+    setLatLngZoom(bounds == LatLngBounds() ? center.wrapped() : center, getZoom());
 }
 
 void TransformState::setLatLngZoom(const LatLng& latLng, double zoom) {
@@ -1184,7 +1230,8 @@ void TransformState::setLatLngZoom(const LatLng& latLng, double zoom) {
 }
 
 void TransformState::setCenterAltitude(double alt_m) {
-    z = alt_m / Projection::getMetersPerPixelAtLatitude(getLatLng().latitude(), getZoom());
+    altitudeMeters = alt_m;
+    updateZ();
     requestMatricesUpdate = true;
 }
 
@@ -1198,6 +1245,7 @@ void TransformState::setScalePoint(const double newScale, const ScreenCoordinate
     y = constrainedPoint.y;
     Bc = Projection::worldSize(scale) / util::DEGREES_MAX;
     Cc = Projection::worldSize(scale) / util::M2PI;
+    updateZ();
     requestMatricesUpdate = true;
 }
 

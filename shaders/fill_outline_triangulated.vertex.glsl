@@ -19,6 +19,7 @@ layout (std140) uniform GlobalPaintParamsUBO {
     highp float u_pixel_ratio;
     highp float u_map_zoom;
     lowp float global_pad1;
+    highp vec4 u_drape_tile;
 };
 
 layout (std140) uniform FillOutlineTriangulatedDrawableUBO {
@@ -33,9 +34,13 @@ layout (std140) uniform FillEvaluatedPropsUBO {
     highp vec4 u_color;
     highp vec4 u_outline_color;
     highp float u_opacity;
+    highp float u_rounded_corner_distance;
     highp float u_fade;
     highp float u_from_scale;
     highp float u_to_scale;
+    lowp float props_pad1;
+    lowp float props_pad2;
+    lowp float props_pad3;
 };
 
 out vec2 v_normal;
@@ -71,8 +76,15 @@ void main() {
     // of this vertex.
     mediump vec2 dist = outset * a_extrude * scale;
 
-    vec4 projected_extrude = u_projection_fallback_matrix * vec4(dist / u_ratio, 0.0, 0.0);
-    gl_Position = projectTile(pos, pos) + projected_extrude;
+    vec4 projected_extrude;
+    if (u_drape_tile.w != 0.0) {
+        projected_extrude = u_matrix * vec4(dist / u_ratio, 0.0, 0.0);
+        gl_Position = u_matrix * vec4(pos, 0.0, 1.0) + projected_extrude;
+        gl_Position = apply_drape_transform(gl_Position, u_matrix, u_drape_tile);
+    } else {
+        projected_extrude = u_projection_fallback_matrix * vec4(dist / u_ratio, 0.0, 0.0);
+        gl_Position = projectTile(pos, pos) + projected_extrude;
+    }
 
     // calculate how much the perspective view squishes or stretches the extrude
     float extrude_length_without_perspective = length(dist);

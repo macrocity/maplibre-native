@@ -23,6 +23,7 @@ layout (std140) uniform GlobalPaintParamsUBO {
     highp float u_pixel_ratio;
     highp float u_map_zoom;
     lowp float global_pad1;
+    highp vec4 u_drape_tile;
 };
 layout (std140) uniform LinePatternDrawableUBO {
     highp mat4 u_matrix;
@@ -30,11 +31,15 @@ layout (std140) uniform LinePatternDrawableUBO {
     // Interpolations
     lowp float u_blur_t;
     lowp float u_opacity_t;
-    lowp float u_offset_t;
     lowp float u_gapwidth_t;
+    lowp float u_offset_t;
     lowp float u_width_t;
     lowp float u_pattern_from_t;
     lowp float u_pattern_to_t;
+    lowp float u_floorwidth_t;
+    lowp float drawable_pad1;
+    lowp float drawable_pad2;
+    lowp float drawable_pad3;
 };
 
 layout (std140) uniform LinePatternTilePropsUBO {
@@ -62,6 +67,7 @@ out vec2 v_normal;
 out vec2 v_width2;
 out float v_linesofar;
 out float v_gamma_scale;
+out float v_floorwidth;
 
 #pragma mapbox: define lowp float blur
 #pragma mapbox: define lowp float opacity
@@ -83,6 +89,12 @@ void main() {
     #pragma mapbox: initialize mediump float width
     #pragma mapbox: initialize mediump vec4 pattern_from
     #pragma mapbox: initialize mediump vec4 pattern_to
+
+#ifndef HAS_UNIFORM_u_width
+    v_floorwidth = unpack_mix_vec2(a_width, u_floorwidth_t);
+#else
+    v_floorwidth = u_floorwidth;
+#endif
 
     // the distance over which the line edge fades out.
     // Retina devices need a smaller distance to avoid aliasing.
@@ -132,12 +144,19 @@ void main() {
 #else
     vec4 projected_extrude = u_matrix * vec4(dist / u_ratio, 0.0, 0.0);
     gl_Position = u_matrix * vec4(pos + offset2 / u_ratio, 0.0, 1.0) + projected_extrude;
+    gl_Position = apply_drape_transform(gl_Position, u_matrix, u_drape_tile);
 #endif
 
     // calculate how much the perspective view squishes or stretches the extrude
-    float extrude_length_without_perspective = length(dist);
-    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * u_units_to_pixels);
-    v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
+    if (drawable_pad1 != 0.0) {
+        // Drawn into a terrain render-to-texture tile with an orthographic matrix;
+        // perspective scaling happens when the textured terrain mesh is projected
+        v_gamma_scale = 1.0;
+    } else {
+        float extrude_length_without_perspective = length(dist);
+        float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * u_units_to_pixels);
+        v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
+    }
 
     v_linesofar = a_linesofar;
     v_width2 = vec2(outset, inset);

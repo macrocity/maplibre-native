@@ -13,7 +13,7 @@ struct ShaderSource<BuiltIn::CircleShader, gfx::Backend::Type::WebGPU> {
 
     static const std::array<AttributeInfo, 8> attributes;
     static constexpr std::array<AttributeInfo, 0> instanceAttributes{};
-    static const std::array<TextureInfo, 0> textures;
+    static const std::array<TextureInfo, 2> textures;
 
     static constexpr auto prelude = R"(
 struct CircleDrawableUBO {
@@ -29,6 +29,12 @@ struct CircleDrawableUBO {
     globe_extrude_scale: f32,
     pad2: f32,
     pad3: f32,
+    dem_coords: vec4<f32>,
+    dem_unpack: vec4<f32>,
+    dem_dim: f32,
+    dem_exaggeration: f32,
+    dem_enabled: f32,
+    depth_enabled: f32,
 };
 
 struct CircleEvaluatedPropsUBO {
@@ -54,6 +60,7 @@ struct GlobalPaintParamsUBO {
     pixel_ratio: f32,
     map_zoom: f32,
     pad1: f32,
+    drape_tile: vec4<f32>,
 };
 
 struct GlobalIndexUBO {
@@ -64,7 +71,11 @@ struct GlobalIndexUBO {
 @group(0) @binding(0) var<uniform> paintParams: GlobalPaintParamsUBO;
 @group(0) @binding(1) var<uniform> globalIndex: GlobalIndexUBO;
 @group(0) @binding(2) var<storage, read> drawableVector: array<CircleDrawableUBO>;
-@group(0) @binding(4) var<storage, read> projectionVector: array<ProjectionUBO>;
+@group(1) @binding(0) var dem_sampler: sampler;
+@group(1) @binding(1) var dem_texture: texture_2d<f32>;
+@group(1) @binding(2) var depth_sampler: sampler;
+@group(1) @binding(3) var depth_texture: texture_2d<f32>;
+
 @group(0) @binding(5) var<uniform> props: CircleEvaluatedPropsUBO;
 )";
 
@@ -87,6 +98,7 @@ struct VertexOutput {
     @location(2) color: vec4<f32>,
     @location(3) stroke_color: vec4<f32>,
     @location(4) stroke_data: vec2<f32>,
+    @location(5) visibility: f32,
 };
 
 @vertex
@@ -101,6 +113,7 @@ fn main(in: VertexInput) -> VertexOutput {
     let extrude = glMod2v(pos_f, vec2<f32>(2.0, 2.0)) * 2.0 - vec2<f32>(1.0, 1.0);
     let scaled_extrude = extrude * drawable.extrude_scale;
     let circle_center = floor(pos_f * 0.5);
+    let ele = get_elevation(circle_center, dem_texture, dem_sampler, drawable.dem_coords, drawable.dem_unpack, drawable.dem_dim, drawable.dem_exaggeration, drawable.dem_enabled);
 
     var color = props.color;
 #ifndef HAS_UNIFORM_u_color
@@ -139,45 +152,19 @@ fn main(in: VertexInput) -> VertexOutput {
 
     let radius_with_stroke = radius + stroke_width;
 
-    let projection = projectionVector[globalIndex.value];
     var position: vec4<f32>;
     if (pitch_with_map) {
-#ifdef PROJECTION_GLOBE
-        let center_vector = projectToSphere(circle_center + projection.translate, vec2<f32>(0.0, 0.0), projection);
-        var angle_scale = drawable.globe_extrude_scale;
-#endif
         var corner_position = circle_center;
         if (scale_with_map) {
             corner_position += scaled_extrude * radius_with_stroke;
-#ifdef PROJECTION_GLOBE
-            angle_scale *= radius_with_stroke;
-#endif
         } else {
-#ifdef PROJECTION_GLOBE
-            let projected_center = interpolateProjection(circle_center, center_vector, 0.0, projection);
-            angle_scale *= radius_with_stroke * (projected_center.w / paintParams.camera_to_center_distance);
-#else
-            let projected_center = drawable.matrix * vec4<f32>(circle_center, 0.0, 1.0);
-#endif
+            let projected_center = drawable.matrix * vec4<f32>(circle_center, ele, 1.0);
             corner_position += scaled_extrude * radius_with_stroke *
                                (projected_center.w / paintParams.camera_to_center_distance);
         }
-#ifdef PROJECTION_GLOBE
-        let corner_vector = globeRotateVector(center_vector, extrude * angle_scale);
-        position = interpolateProjection(corner_position, corner_vector, 0.0, projection);
-#else
-        position = drawable.matrix * vec4<f32>(corner_position, 0.0, 1.0);
-#endif
+        position = drawable.matrix * vec4<f32>(corner_position, ele, 1.0);
     } else {
-#ifdef PROJECTION_GLOBE
-        position = projectTile(circle_center, projection);
-        if (position.z / position.w > 1.0) {
-            position.x = 10000.0;
-            position.y = 10000.0;
-        }
-#else
-        position = drawable.matrix * vec4<f32>(circle_center, 0.0, 1.0);
-#endif
+        position = drawable.matrix * vec4<f32>(circle_center, ele, 1.0);
         var factor = position.w;
         if (scale_with_map) {
             factor = paintParams.camera_to_center_distance;
@@ -194,6 +181,8 @@ fn main(in: VertexInput) -> VertexOutput {
     out.color = color;
     out.stroke_color = stroke_color;
     out.stroke_data = vec2<f32>(stroke_width, stroke_opacity);
+    // Hidden where the terrain covers the circle's centre, as maplibre-gl-js does (and as symbols are)
+    out.visibility = calculate_visibility(drawable.matrix * vec4<f32>(circle_center, ele, 1.0), depth_texture, depth_sampler, drawable.depth_enabled, paintParams.units_to_pixels.y);
 
     return out;
 }
@@ -206,6 +195,7 @@ struct FragmentInput {
     @location(2) color: vec4<f32>,
     @location(3) stroke_color: vec4<f32>,
     @location(4) stroke_data: vec2<f32>,
+    @location(5) visibility: f32,
 };
 
 @fragment
@@ -229,7 +219,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     }
 
     let final_color = mix(in.color * opacity, in.stroke_color * stroke_opacity, color_t);
-    return opacity_t * final_color;
+    return in.visibility * opacity_t * final_color;
 }
 )";
 };

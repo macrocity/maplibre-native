@@ -8,6 +8,7 @@
 #include <mln/map/transform.hpp>
 #include <mln/map/vertical_perspective_projection.hpp>
 #include <mln/math/angles.hpp>
+#include <mln/util/constants.hpp>
 #include <mln/util/geo.hpp>
 #include <mln/util/projection.hpp>
 #include <mln/util/quaternion.hpp>
@@ -152,6 +153,107 @@ TEST(Transform, PerspectiveProjection) {
     ASSERT_LT(p[3], 0.0);
 }
 
+TEST(TransformState, CenterAltitudeStaysInMetersAcrossZoomAndLatitude) {
+    TransformState state;
+    state.setSize({1000, 1000});
+    state.setLatLngZoom(LatLng{50.7, 15.0}, 12.0);
+    state.setCenterAltitude(1500.0);
+    ASSERT_NEAR(1500.0, state.getCenterAltitude(), 1e-6);
+
+    // A height over sea level, not a length on screen: zooming or moving north keeps it.
+    // (Transform's transitions re-apply the altitude after each step; the state alone did not.)
+    state.setLatLngZoom(LatLng{50.7, 15.0}, 14.5);
+    EXPECT_NEAR(1500.0, state.getCenterAltitude(), 1e-6);
+    state.setLatLngZoom(LatLng{51.4, 15.0}, 14.5);
+    EXPECT_NEAR(1500.0, state.getCenterAltitude(), 1e-6);
+    state.setScale(state.getScale() / 2);
+    EXPECT_NEAR(1500.0, state.getCenterAltitude(), 1e-6);
+}
+
+// Constraining the view to the world's height can move the centre or raise the zoom; the centre's
+// altitude in metres comes through either. Its old size in pixels, put back afterwards, did not.
+TEST(Transform, ConstrainingKeepsTheCenterAltitudeInMeters) {
+    const auto elevated = CameraOptions().withCenter(LatLng{50.7, 15.0}).withZoom(1.0).withCenterAltitude(1500.0);
+
+    // A taller view at zoom 1 leaves no room to pan north or south: the centre moves to the equator.
+    Transform resized;
+    resized.resize({512, 512});
+    resized.jumpTo(elevated);
+    resized.resize({512, 1024});
+    ASSERT_NEAR(0.0, resized.getLatLng().latitude(), 1e-6);
+    EXPECT_NEAR(1500.0, resized.getState().getCenterAltitude(), 1e-6);
+
+    // Constraining a view zoomed out past the world's height raises the zoom too.
+    Transform unconstrained(TransformObserver::nullObserver(), ConstrainMode::None);
+    unconstrained.resize({1024, 1024});
+    unconstrained.jumpTo(CameraOptions(elevated).withZoom(0.0));
+    unconstrained.setConstrainMode(ConstrainMode::HeightOnly);
+    ASSERT_NEAR(1.0, unconstrained.getZoom(), 1e-6);
+    EXPECT_NEAR(1500.0, unconstrained.getState().getCenterAltitude(), 1e-6);
+
+    // With north sideways, the view's width is what has to fit in the world's height.
+    Transform rotated;
+    rotated.resize({1024, 512});
+    rotated.jumpTo(elevated);
+    rotated.setNorthOrientation(NorthOrientation::Rightwards);
+    ASSERT_NEAR(0.0, rotated.getLatLng().latitude(), 1e-6);
+    EXPECT_NEAR(1500.0, rotated.getState().getCenterAltitude(), 1e-6);
+}
+
+namespace {
+// A pitched camera whose centre sits 1500 m up, on terrain.
+void placeElevatedCamera(Transform& transform) {
+    transform.resize({1000, 1000});
+    transform.jumpTo(
+        CameraOptions().withCenter(LatLng{50.7, 15.0}).withZoom(12.0).withPitch(60.0).withCenterAltitude(1500.0));
+}
+
+// A pixel's worth of ground at the elevated camera's zoom and latitude.
+const double onePixel = Projection::getMetersPerPixelAtLatitude(50.7, 12.0);
+
+double metersBetween(const LatLng& a, const LatLng& b) {
+    return util::EARTH_RADIUS_M * util::deg2rad(1.0) *
+           std::hypot(a.latitude() - b.latitude(),
+                      (a.longitude() - b.longitude()) * std::cos(util::deg2rad(a.latitude())));
+}
+} // namespace
+
+TEST(Transform, MoveByKeepsAnElevatedCenterOnItsPlane) {
+    Transform transform;
+    placeElevatedCamera(transform);
+    const LatLng before = transform.getLatLng();
+
+    // No movement is no movement (to within a pixel). Unprojected onto sea level, the centre
+    // would jump altitude * tan(pitch), ~2.6 km here, along the view on every step.
+    transform.moveBy({0, 0});
+    EXPECT_LT(metersBetween(before, transform.getLatLng()), onePixel);
+
+    // The camera sits where it does relative to the centre whatever the centre's altitude, so a
+    // drag moves the map as far over raised ground as over sea level.
+    Transform seaLevel;
+    seaLevel.resize({1000, 1000});
+    seaLevel.jumpTo(CameraOptions().withCenter(LatLng{50.7, 15.0}).withZoom(12.0).withPitch(60.0));
+    const LatLng seaBefore = seaLevel.getLatLng();
+    seaLevel.moveBy({0, 100});
+    const LatLng elevatedBefore = transform.getLatLng();
+    transform.moveBy({0, 100});
+    const double seaLevelMove = metersBetween(seaBefore, seaLevel.getLatLng());
+    EXPECT_GT(seaLevelMove, 1000.0);
+    EXPECT_NEAR(metersBetween(elevatedBefore, transform.getLatLng()), seaLevelMove, seaLevelMove * 0.01);
+}
+
+TEST(Transform, ZoomAnchoredAtTheCenterKeepsAnElevatedCenter) {
+    Transform transform;
+    placeElevatedCamera(transform);
+    const LatLng before = transform.getLatLng();
+    // Pinch and rotate gestures anchored to the screen centre (as MLNMapView does over terrain)
+    // turn round the centre: it stays put, to within a pixel.
+    transform.jumpTo(CameraOptions().withZoom(13.0).withAnchor(ScreenCoordinate{500, 500}));
+    EXPECT_LT(metersBetween(before, transform.getLatLng()), onePixel);
+    transform.jumpTo(CameraOptions().withBearing(40.0).withAnchor(ScreenCoordinate{500, 500}));
+    EXPECT_LT(metersBetween(before, transform.getLatLng()), onePixel);
+}
+
 TEST(Transform, UnwrappedLatLng) {
     Transform transform;
     transform.resize({1000, 1000});
@@ -180,6 +282,24 @@ TEST(Transform, UnwrappedLatLng) {
     ASSERT_NEAR(wrappedLeftwards.longitude(), -437.0, 1e-8);
     wrappedLeftwards.wrap();
     ASSERT_NEAR(wrappedLeftwards.longitude(), -77.0, 1e-8);
+}
+
+// The copy unwrapForShortestPath finds for a wrapped center, a point 180 degrees away included, and that copy moved
+// into the center's own world when bounds keep the center past the antimeridian.
+TEST(Transform, LatLngNearCenter) {
+    Transform transform;
+    transform.resize({512, 512});
+
+    transform.jumpTo(CameraOptions().withCenter(LatLng{0.0, -10.0}).withZoom(4.0));
+    EXPECT_NEAR(-181.0, transform.getState().latLngNearCenter({0.0, 179.0}).longitude(), 1e-9);
+    EXPECT_NEAR(170.0, transform.getState().latLngNearCenter({0.0, 170.0}).longitude(), 1e-9);
+
+    transform.setLatLngBounds(LatLngBounds::hull({-10.0, 170.0}, {10.0, 190.0}));
+    transform.jumpTo(CameraOptions().withCenter(LatLng{0.0, 181.0}));
+    ASSERT_NEAR(181.0, transform.getState().getLatLng().longitude(), 1e-9);
+    EXPECT_NEAR(179.0, transform.getState().latLngNearCenter({0.0, 179.0}).longitude(), 1e-9);
+    EXPECT_NEAR(180.2, transform.getState().latLngNearCenter({0.0, -179.8}).longitude(), 1e-9);
+    EXPECT_NEAR(350.0, transform.getState().latLngNearCenter({0.0, -10.0}).longitude(), 1e-9);
 }
 
 TEST(Transform, ConstrainHeightOnly) {
@@ -468,6 +588,30 @@ TEST(Transform, Antimeridian) {
     coordinateFromPixel = transform.screenCoordinateToLatLng(pixelWaikiriShortest);
     ASSERT_NEAR(coordinateWaikiri.latitude(), coordinateFromPixel.latitude(), 1e-4);
     ASSERT_NEAR(coordinateWaikiri.longitude(), coordinateFromPixel.longitude(), 1e-4);
+}
+
+// A zoom around a point across the antimeridian leaves the center wrapped, as GL JS's setLocationAtPoint does. Bounds
+// across the antimeridian keep it in their range, as easeTo does.
+TEST(Transform, ZoomAroundAPointAcrossTheAntimeridian) {
+    for (const bool bounded : {false, true}) {
+        SCOPED_TRACE(bounded ? "bounds from 170 to 190 degrees" : "no bounds");
+        Transform transform;
+        transform.resize({256, 256});
+        if (bounded) {
+            transform.setLatLngBounds(LatLngBounds::hull({-10.0, 170.0}, {10.0, 190.0}));
+        }
+        transform.jumpTo(CameraOptions().withCenter(LatLng{0.0, 179.9}).withZoom(5.0));
+        transform.jumpTo(CameraOptions().withZoom(6.0).withAnchor(ScreenCoordinate{230.0, 128.0}));
+
+        const double longitude = transform.getLatLng(LatLng::Unwrapped).longitude();
+        if (bounded) {
+            EXPECT_GT(longitude, 180.0);
+            EXPECT_LT(longitude, 190.0);
+        } else {
+            EXPECT_GT(longitude, -180.0);
+            EXPECT_LT(longitude, -178.0);
+        }
+    }
 }
 
 TEST(Transform, Camera) {

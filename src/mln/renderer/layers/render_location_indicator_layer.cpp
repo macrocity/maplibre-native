@@ -92,7 +92,7 @@ struct LocationIndicatorRenderParameters {
     // some testing defaults, for before it gets updated via props
     double puckBearing = 0.0;
     LatLng puckPosition = {0, 0};
-    double errorRadiusMeters;
+    double errorRadiusMeters = 0.0;
     mln::Color errorRadiusColor{0, 0, 0, 0};
     mln::Color errorRadiusBorderColor{0, 0, 0, 0};
     float puckScale = 0;
@@ -328,7 +328,7 @@ public:
         */
         void assign(const Immutable<style::Image::Impl>* img) {
             imageDirty = true;
-            image = (img) ? &(img->get()->image) : nullptr;
+            image = img ? &img->get()->image : nullptr;
             width = height = 0;
             pixelRatio = 1.0f;
             if (image) {
@@ -383,7 +383,7 @@ public:
             MBGL_CHECK_ERROR(glBindTexture(GL_TEXTURE_2D, texId));
         }
         void detach() { MBGL_CHECK_ERROR(glBindTexture(GL_TEXTURE_2D, 0)); }
-        bool isValid() { return imageDirty || image; }
+        bool isValid() const { return imageDirty || image; }
         GLuint texId = 0;
         const mln::PremultipliedImage* image = nullptr;
         std::optional<Immutable<style::Image::Impl>> sharedImage;
@@ -432,7 +432,7 @@ public:
     struct TextureInfo {
         std::shared_ptr<gfx::Texture2D> texture;
         std::optional<Immutable<style::Image::Impl>> image;
-        std::string id = "";
+        std::string id;
         float pixelRatio = 1.0f;
         size_t width = 0;
         size_t height = 0;
@@ -520,8 +520,9 @@ public:
                    params.puckLayersDisplacement != oldParams.puckLayersDisplacement ||
                    params.perspectiveCompensation != oldParams.perspectiveCompensation ||
                    params.puckScale != oldParams.puckScale || params.puckHatScale != oldParams.puckHatScale ||
-                   params.puckShadowScale != oldParams.puckShadowScale)
+                   params.puckShadowScale != oldParams.puckShadowScale) {
             bearingChanged = true; // changes puck geometry but not necessarily the location
+        }
         if (params.errorRadiusMeters != oldParams.errorRadiusMeters) radiusChanged = true;
 #ifndef MLN_DRAWABLE_LOCATION_INDICATOR
         bearingChanged |= setTextureFromImageID(params.puckImagePath, texPuck, params);
@@ -593,23 +594,17 @@ public:
 
 protected:
     static ScreenCoordinate latLngToScreenCoordinate(const LatLng& p, const TransformState& s) {
-        LatLng unwrappedLatLng = p.wrapped();
-        unwrappedLatLng.unwrapForShortestPath(s.getLatLng(LatLng::Wrapped));
-        ScreenCoordinate point = s.latLngToScreenCoordinate(unwrappedLatLng);
+        ScreenCoordinate point = s.latLngToScreenCoordinate(s.latLngNearCenter(p));
         point.y = s.getSize().height - point.y;
         return point;
     }
 
     static Point<double> project(const LatLng& c, const TransformState& s) {
-        LatLng unwrappedLatLng = c.wrapped();
-        unwrappedLatLng.unwrapForShortestPath(s.getLatLng(LatLng::Wrapped));
-        return Projection::project(unwrappedLatLng, s.getScale());
+        return Projection::project(s.latLngNearCenter(c), s.getScale());
     }
 
     static Point<double> unproject(const LatLng& c, const TransformState& s) {
-        LatLng unwrappedLatLng = c.wrapped();
-        unwrappedLatLng.unwrapForShortestPath(s.getLatLng(LatLng::Wrapped));
-        return Projection::project(unwrappedLatLng, s.getScale());
+        return Projection::project(s.latLngNearCenter(c), s.getScale());
     }
 
     void updateRadius(const mln::LocationIndicatorRenderParameters& params) {
@@ -747,14 +742,14 @@ protected:
         //     ^ clamping this to 0.8 to avoid growing the puck too much close to the camera.
 
 #ifndef MLN_DRAWABLE_LOCATION_INDICATOR
-        const double shadowRadius = ((texShadow) ? texShadow->width / texShadow->pixelRatio : 0.0) *
+        const double shadowRadius = (texShadow ? texShadow->width / texShadow->pixelRatio : 0.0) *
                                     params.puckShadowScale * M_SQRT2 * 0.5 *
                                     horizontalScaleFactor; // Technically it's not the radius, but
                                                            // the half diagonal of the quad.
-        const double puckRadius = ((texPuck) ? texPuck->width / texPuck->pixelRatio : 0.0) * params.puckScale *
-                                  M_SQRT2 * 0.5 * horizontalScaleFactor;
-        const double hatRadius = ((texPuckHat) ? texPuckHat->width / texPuckHat->pixelRatio : 0.0) *
-                                 params.puckHatScale * M_SQRT2 * 0.5 * horizontalScaleFactor;
+        const double puckRadius = (texPuck ? texPuck->width / texPuck->pixelRatio : 0.0) * params.puckScale * M_SQRT2 *
+                                  0.5 * horizontalScaleFactor;
+        const double hatRadius = (texPuckHat ? texPuckHat->width / texPuckHat->pixelRatio : 0.0) * params.puckHatScale *
+                                 M_SQRT2 * 0.5 * horizontalScaleFactor;
 #else
         const double shadowScale = shadowDrawableInfo.textureInfo.width / shadowDrawableInfo.textureInfo.pixelRatio;
         const double shadowRadius = shadowScale * params.puckShadowScale * M_SQRT2 * 0.5 * horizontalScaleFactor;
@@ -867,7 +862,7 @@ protected:
                 tx->assign(nullptr);
             }
             textures[imagePath] = tx;
-            texture = tx;
+            texture = std::move(tx);
         } else {
             const Immutable<style::Image::Impl>* sharedImage = params.imageManager->getSharedImage(imagePath);
             const mln::PremultipliedImage* img = sharedImage ? &sharedImage->get()->image : nullptr;
@@ -1012,6 +1007,12 @@ void RenderLocationIndicatorLayer::evaluate(const PropertyEvaluationParameters& 
         renderImpl->parameters.puckHatImagePath = layout.get<style::TopImage>().asConstant().id();
 
     evaluatedProperties = std::move(properties);
+
+#ifdef MLN_DRAWABLE_LOCATION_INDICATOR
+    if (layerTweaker) {
+        layerTweaker->updateProperties(evaluatedProperties);
+    }
+#endif
 }
 
 bool RenderLocationIndicatorLayer::hasTransition() const {
@@ -1058,6 +1059,7 @@ void RenderLocationIndicatorLayer::render(PaintParameters& paintParameters) {
     }
 
     // Reset GL state to a known state so the CustomLayer always has a clean slate.
+    glContext.program = 0;
     glContext.bindVertexArray = 0;
     glContext.setDepthMode(paintParameters.depthModeForSublayer(0, gfx::DepthMaskType::ReadOnly));
     glContext.setStencilMode(gfx::StencilMode::disabled());
@@ -1155,7 +1157,7 @@ void RenderLocationIndicatorLayer::update(gfx::ShaderRegistry& shaders,
     }
 
     if (!layerGroup) {
-        if (auto layerGroup_ = context.createLayerGroup(layerIndex, /*initialCapacity=*/4, getID())) {
+        if (auto layerGroup_ = context.createLayerGroup(layerIndex, /*initialCapacity=*/4, getID(), false)) {
             setLayerGroup(std::move(layerGroup_), changes);
         } else {
             return;
@@ -1176,6 +1178,12 @@ void RenderLocationIndicatorLayer::update(gfx::ShaderRegistry& shaders,
     }
 
     auto* localLayerGroup = static_cast<LayerGroup*>(layerGroup.get());
+
+    // recreate drawables if any is dropped
+    constexpr std::size_t locationIndicatorDrawables = 5;
+    if (localLayerGroup->getDrawableCount() != locationIndicatorDrawables) {
+        removeAllDrawables();
+    }
 
     if (localLayerGroup->getDrawableCount() == 0) {
         // create empty drawable using a builder
@@ -1255,7 +1263,7 @@ void RenderLocationIndicatorLayer::update(gfx::ShaderRegistry& shaders,
             return drawable;
         };
 
-        const auto createCircleDrawable = [&]() {
+        const auto createCircleDrawable = [&] {
             // circle[0] is the center
             const auto& geometry = renderImpl->circleDrawableInfo.geometry;
             const uint16_t vertexCount = static_cast<uint16_t>(geometry.size());
@@ -1312,7 +1320,7 @@ void RenderLocationIndicatorLayer::update(gfx::ShaderRegistry& shaders,
         createQuadDrawable(renderImpl->hatDrawableInfo, "locationPuckHat", LocationIndicatorComponentType::PuckHat);
     };
 
-    const auto updateCircleDrawable = [&]() {
+    const auto updateCircleDrawable = [&] {
         auto& circleDrawable = renderImpl->circleDrawableInfo.drawable.value().get();
         auto& circleOutlineDrawable = renderImpl->circleDrawableInfo.outlineDrawable.value().get();
 

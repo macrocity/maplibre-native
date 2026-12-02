@@ -9,6 +9,7 @@
 #include <mln/math/log2.hpp>
 #include <mln/renderer/renderer_frontend.hpp>
 #include <mln/renderer/renderer_observer.hpp>
+#include <mln/renderer/terrain_elevation_index.hpp>
 #include <mln/renderer/update_parameters.hpp>
 #include <mln/storage/file_source_manager.hpp>
 #include <mln/storage/resource.hpp>
@@ -91,6 +92,7 @@ void Map::renderStill(StillImageCallback callback) {
 void Map::renderStill(const CameraOptions& camera, MapDebugOptions debugOptions, StillImageCallback callback) {
     impl->cameraMutated = true;
     impl->debugOptions = debugOptions;
+    impl->settleCenterAwaitingSeaLevel();
     impl->transform.jumpTo(camera);
     renderStill(std::move(callback));
 }
@@ -158,18 +160,33 @@ void Map::jumpTo(const CameraOptions& camera) {
 
 void Map::easeTo(const CameraOptions& camera, const AnimationOptions& animation) {
     impl->cameraMutated = true;
+    // A gesture's step is a non-animated one; an animation goes somewhere else.
+    if (animation.duration && *animation.duration > Duration::zero()) {
+        impl->forgetEyeElevation();
+    }
+    impl->noteCameraSet();
+    impl->settleCenterAwaitingSeaLevel();
     impl->transform.easeTo(camera, animation);
     impl->onUpdate();
 }
 
 void Map::flyTo(const CameraOptions& camera, const AnimationOptions& animation) {
     impl->cameraMutated = true;
+    // A gesture's step is a non-animated one; an animation goes somewhere else.
+    if (animation.duration && *animation.duration > Duration::zero()) {
+        impl->forgetEyeElevation();
+    }
+    impl->noteCameraSet();
+    impl->settleCenterAwaitingSeaLevel();
     impl->transform.flyTo(camera, animation);
     impl->onUpdate();
 }
 
 void Map::moveBy(const ScreenCoordinate& point, const AnimationOptions& animation) {
     impl->cameraMutated = true;
+    // An animated pan is how platforms carry a pan gesture's momentum on after the finger lifts.
+    impl->noteCameraSet(animation.duration && *animation.duration > Duration::zero());
+    impl->settleCenterAwaitingSeaLevel();
     impl->transform.moveBy(point, animation);
     impl->onUpdate();
 }
@@ -185,6 +202,8 @@ void Map::scaleBy(double scale, const std::optional<ScreenCoordinate>& anchor, c
 
 void Map::rotateBy(const ScreenCoordinate& first, const ScreenCoordinate& second, const AnimationOptions& animation) {
     impl->cameraMutated = true;
+    impl->noteCameraSet();
+    impl->settleCenterAwaitingSeaLevel();
     impl->transform.rotateBy(first, second, animation);
     impl->onUpdate();
 }
@@ -536,16 +555,25 @@ ProjectionMode Map::getProjectionMode() const {
 // MARK: - Projection
 
 ScreenCoordinate Map::pixelForLatLng(const LatLng& latLng) const {
-    // If the center and point longitudes are not in the same side of the
-    // antimeridian, we unwrap the point longitude so it would be seen if
-    // e.g. the next antimeridian side is visible.
-    LatLng unwrappedLatLng = latLng.wrapped();
-    unwrappedLatLng.unwrapForShortestPath(impl->transform.getLatLng());
-    return impl->transform.latLngToScreenCoordinate(unwrappedLatLng);
+    return impl->transform.latLngToScreenCoordinate(impl->transform.getState().latLngNearCenter(latLng));
 }
 
-LatLng Map::latLngForPixel(const ScreenCoordinate& pixel) const {
-    return impl->transform.screenCoordinateToLatLng(pixel);
+ScreenCoordinate Map::pixelForLatLng(const LatLng& latLng, double elevationMeters) const {
+    LatLng unwrappedLatLng = latLng.wrapped();
+    unwrappedLatLng.unwrapForShortestPath(impl->transform.getLatLng());
+    return impl->transform.latLngToScreenCoordinate(unwrappedLatLng, elevationMeters);
+}
+
+LatLng Map::latLngForPixel(const ScreenCoordinate& pixel, LatLng::WrapMode wrapMode) const {
+    return impl->transform.screenCoordinateToLatLng(pixel, wrapMode);
+}
+
+LatLng Map::latLngForPixel(const ScreenCoordinate& pixel, double elevationMeters) const {
+    return impl->transform.screenCoordinateToLatLng(pixel, elevationMeters);
+}
+
+LatLng Map::latLngForPixelAtCenterAltitude(const ScreenCoordinate& pixel) const {
+    return latLngForPixel(pixel, impl->transform.getState().getCenterAltitude());
 }
 
 bool Map::isLocationOccluded(const LatLng& latLng) const {
@@ -561,11 +589,66 @@ std::vector<ScreenCoordinate> Map::pixelsForLatLngs(const std::vector<LatLng>& l
     return ret;
 }
 
-std::vector<LatLng> Map::latLngsForPixels(const std::vector<ScreenCoordinate>& screenCoords) const {
+std::vector<LatLng> Map::latLngsForPixels(const std::vector<ScreenCoordinate>& screenCoords,
+                                          LatLng::WrapMode wrapMode) const {
     std::vector<LatLng> ret;
     ret.reserve(screenCoords.size());
     for (const auto& point : screenCoords) {
-        ret.emplace_back(latLngForPixel(point));
+        ret.emplace_back(latLngForPixel(point, wrapMode));
+    }
+    return ret;
+}
+
+std::optional<double> Map::getTerrainElevation(const LatLng& latLng) const {
+    if (!impl->terrainElevationIndex) {
+        return std::nullopt;
+    }
+    return impl->terrainElevationIndex->getElevation(latLng);
+}
+
+std::shared_ptr<const TerrainElevationIndex> Map::getTerrainElevationIndex() const {
+    return impl->terrainElevationIndex;
+}
+
+ScreenCoordinate Map::pixelForLatLngOnTerrain(const LatLng& latLng) const {
+    // Look the height up at the longitude pixelForLatLng projects, unwrapped for the shortest path
+    // to the centre: near the antimeridian the drawn DEM tiles have wrap != 0, and the index keys
+    // them by unwrapped x
+    LatLng unwrapped = latLng.wrapped();
+    unwrapped.unwrapForShortestPath(impl->transform.getLatLng());
+    if (const auto elevation = getTerrainElevation(unwrapped)) {
+        return pixelForLatLng(unwrapped, *elevation);
+    }
+    return pixelForLatLng(latLng);
+}
+
+LatLng Map::latLngForPixelOnTerrain(const ScreenCoordinate& pixel) const {
+    if (const auto& index = impl->terrainElevationIndex) {
+        if (const auto surface = pickTerrainSurface(
+                impl->transform.getState(),
+                pixel,
+                [&](const LatLng& latLng) { return index->getElevation(latLng); },
+                index->getMaxElevation())) {
+            return *surface;
+        }
+    }
+    return latLngForPixel(pixel);
+}
+
+std::vector<ScreenCoordinate> Map::pixelsForLatLngsOnTerrain(const std::vector<LatLng>& latLngs) const {
+    std::vector<ScreenCoordinate> ret;
+    ret.reserve(latLngs.size());
+    for (const auto& latLng : latLngs) {
+        ret.emplace_back(pixelForLatLngOnTerrain(latLng));
+    }
+    return ret;
+}
+
+std::vector<LatLng> Map::latLngsForPixelsOnTerrain(const std::vector<ScreenCoordinate>& screenCoords) const {
+    std::vector<LatLng> ret;
+    ret.reserve(screenCoords.size());
+    for (const auto& point : screenCoords) {
+        ret.emplace_back(latLngForPixelOnTerrain(point));
     }
     return ret;
 }
@@ -644,7 +727,9 @@ void Map::enableRenderingStatsView(bool value) {
 }
 
 void Map::setPrefetchZoomDelta(uint8_t delta) {
+    if (impl->prefetchZoomDelta == delta) return;
     impl->prefetchZoomDelta = delta;
+    impl->onUpdate();
 }
 
 uint8_t Map::getPrefetchZoomDelta() const {
@@ -666,6 +751,7 @@ void Map::dumpDebugLogs() const {
 }
 
 void Map::setFreeCameraOptions(const FreeCameraOptions& camera) {
+    impl->settleCenterAwaitingSeaLevel();
     impl->transform.setFreeCameraOptions(camera);
     impl->cameraMutated = true;
     impl->onUpdate();
@@ -676,7 +762,9 @@ FreeCameraOptions Map::getFreeCameraOptions() const {
 }
 
 void Map::setTileLodMinRadius(double radius) {
+    if (impl->tileLodMinRadius == radius) return;
     impl->tileLodMinRadius = radius;
+    impl->onUpdate();
 }
 
 double Map::getTileLodMinRadius() const {
@@ -684,7 +772,9 @@ double Map::getTileLodMinRadius() const {
 }
 
 void Map::setTileLodScale(double scale) {
+    if (impl->tileLodScale == scale) return;
     impl->tileLodScale = scale;
+    impl->onUpdate();
 }
 
 double Map::getTileLodScale() const {
@@ -692,7 +782,9 @@ double Map::getTileLodScale() const {
 }
 
 void Map::setTileLodPitchThreshold(double threshold) {
+    if (impl->tileLodPitchThreshold == threshold) return;
     impl->tileLodPitchThreshold = threshold;
+    impl->onUpdate();
 }
 
 double Map::getTileLodPitchThreshold() const {
@@ -700,7 +792,9 @@ double Map::getTileLodPitchThreshold() const {
 }
 
 void Map::setTileLodZoomShift(double shift) {
+    if (impl->tileLodZoomShift == shift) return;
     impl->tileLodZoomShift = shift;
+    impl->onUpdate();
 }
 
 double Map::getTileLodZoomShift() const {
@@ -708,11 +802,78 @@ double Map::getTileLodZoomShift() const {
 }
 
 void Map::setTileLodMode(TileLodMode mode) {
+    if (impl->tileLodMode == mode) return;
     impl->tileLodMode = mode;
+    impl->onUpdate();
 }
 
 TileLodMode Map::getTileLodMode() const {
     return impl->tileLodMode;
+}
+
+void Map::setTerrainLoadMode(TerrainLoadMode mode) {
+    impl->terrainLoadMode = mode;
+}
+
+TerrainLoadMode Map::getTerrainLoadMode() const {
+    return impl->terrainLoadMode;
+}
+
+void Map::setTerrainSkirtLength(TerrainSkirtLength length) {
+    impl->terrainSkirtLength = length;
+}
+
+TerrainSkirtLength Map::getTerrainSkirtLength() const {
+    return impl->terrainSkirtLength;
+}
+
+void Map::setTerrainHaze(const Color& color, float range) {
+    const float clamped = range > 1.0f ? std::min(range, 1000.0f) : 0.0f; // NaN turns it off too
+    if (impl->terrainHazeColor == color && impl->terrainHazeRange == clamped) return;
+    impl->terrainHazeColor = color;
+    impl->terrainHazeRange = clamped;
+    impl->onUpdate();
+}
+
+Color Map::getTerrainHazeColor() const {
+    return impl->terrainHazeColor;
+}
+
+float Map::getTerrainHazeRange() const {
+    return impl->terrainHazeRange;
+}
+
+void Map::anchorCenterOnTerrain() {
+    impl->anchorCenterOnTerrain();
+}
+
+bool Map::setCenterAltitudeKeepingView(double altitudeMeters) {
+    // Like every camera entry point, run a return to sea level that is still waiting first:
+    // run later, it would move the camera this sets.
+    impl->settleCenterAwaitingSeaLevel();
+    const bool moved = impl->setCenterAltitudeKeepingView(altitudeMeters);
+    if (moved) {
+        impl->cameraMutated = true;
+    }
+    impl->onUpdate();
+    return moved;
+}
+
+void Map::setCenterClampedToGround(bool clamped) {
+    impl->centerClampedToGround = clamped;
+    impl->forgetEyeElevation();
+}
+
+bool Map::getCenterClampedToGround() const {
+    return impl->centerClampedToGround;
+}
+
+void Map::setDebugAboveGroundLog(bool enabled) {
+    impl->debugAboveGroundLog = enabled;
+}
+
+bool Map::getDebugAboveGroundLog() const {
+    return impl->debugAboveGroundLog;
 }
 
 ClientOptions Map::getClientOptions() const {

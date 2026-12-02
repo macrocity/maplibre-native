@@ -28,15 +28,19 @@ public:
     RenderTiles getRenderTilesSortedByYPosition() const override;
     const Tile* getRenderedTile(const UnwrappedTileID&) const override;
     Immutable<std::vector<RenderTile>> getRawRenderTiles() const override { return renderTiles; }
+    const std::vector<UnwrappedTileID>& getEmptyTileIDs() const override { return tilePyramid.getEmptyTileIDs(); }
+    /// Every tile the pyramid currently holds, rendered or merely retained (e.g. DEM ancestors).
+    const TilePyramid& getTilePyramid() const { return tilePyramid; }
 
     std::unordered_map<std::string, std::vector<Feature>> queryRenderedFeatures(
         const ScreenLineString& geometry,
         const TransformState& transformState,
         const std::unordered_map<std::string, const RenderLayer*>& layers,
         const RenderedQueryOptions& options,
+        const GlobalStateMap* globalState,
         const mat4& projMatrix) const override;
 
-    std::vector<Feature> querySourceFeatures(const SourceQueryOptions&) const override;
+    std::vector<Feature> querySourceFeatures(const SourceQueryOptions&, const GlobalStateMap*) const override;
 
     void setFeatureState(const std::optional<std::string>&, const std::string&, const FeatureState&) override;
 
@@ -75,8 +79,19 @@ protected:
                                 bool needsRendering,
                                 bool needsRelayout,
                                 const TileParameters&) = 0;
+    /// The fetched TileJSON's `tileSize` when it declares one, else `declared`: TileJSON wins,
+    /// as in maplibre-gl-js.
+    uint16_t resolveTileSize(uint16_t declared) const;
+
     // Returns tileset from the current impl.
     virtual const std::optional<Tileset>& getTileset() const = 0;
+
+    /// The tileset the tile pyramid's tiles come from.
+    const std::optional<Tileset>& getCachedTileset() const { return cachedTileset; }
+
+    /// Called when the tileset changes, once the tiles of the old one have been dropped, so that
+    /// anything kept from them can go too.
+    virtual void onTilesetChanged() {}
 
 private:
     uint8_t getMaxZoom() const final;

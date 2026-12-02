@@ -44,7 +44,10 @@ public:
 
     // external values (used in hash)
     vk::RenderPass renderPass{};
-    vk::Extent2D viewExtent{};
+    // False when rendering into an offscreen target with no stencil attachment (e.g. the
+    // terrain drape RTT, which has depth but no stencil); stencil test/write must be off.
+    bool renderPassHasStencil = true;
+    vk::Viewport viewport{};
     vk::Rect2D scissorRect{};
 
     // dynamic values (not part of the pipeline/ignored in hash)

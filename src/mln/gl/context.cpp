@@ -201,14 +201,14 @@ void Context::initializeExtensions(const std::function<gl::ProcAddress(const cha
             return nullptr;
         };
 
-        static const std::string renderer = []() {
+        static const std::string renderer = [] {
             std::string r = reinterpret_cast<const char*>(MBGL_CHECK_ERROR(glGetString(GL_RENDERER)));
             Log::Info(Event::General, "GPU Identifier: " + r);
             return r;
         }();
 
         // Block ANGLE on Direct3D since the debugging extension is causing crashes
-        if (!(renderer.find("ANGLE") != std::string::npos && renderer.find("Direct3D") != std::string::npos)) {
+        if (renderer.find("ANGLE") == std::string::npos || renderer.find("Direct3D") == std::string::npos) {
             debugging = std::make_unique<extension::Debugging>(fn);
         }
 
@@ -421,6 +421,15 @@ void checkFramebuffer() {
     }
 }
 
+void bindDepthRenderbuffer(const gfx::Renderbuffer<gfx::RenderbufferPixelType::Depth>& depth) {
+    MLN_TRACE_FUNC();
+    MLN_TRACE_FUNC_GL();
+
+    auto& depthResource = depth.getResource<gl::RenderbufferResource>();
+    MBGL_CHECK_ERROR(
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthResource.renderbuffer));
+}
+
 void bindDepthStencilRenderbuffer(const gfx::Renderbuffer<gfx::RenderbufferPixelType::DepthStencil>& depthStencil) {
     MLN_TRACE_FUNC();
     MLN_TRACE_FUNC_GL();
@@ -455,7 +464,7 @@ Framebuffer Context::createFramebuffer(
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colorResource.renderbuffer));
     bindDepthStencilRenderbuffer(depthStencil);
     checkFramebuffer();
-    return {color.getSize(), std::move(fbo)};
+    return {.size = color.getSize(), .framebuffer = std::move(fbo)};
 }
 
 Framebuffer Context::createFramebuffer(const gfx::Renderbuffer<gfx::RenderbufferPixelType::RGBA>& color) {
@@ -467,14 +476,23 @@ Framebuffer Context::createFramebuffer(const gfx::Renderbuffer<gfx::Renderbuffer
     MBGL_CHECK_ERROR(
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colorResource.renderbuffer));
     checkFramebuffer();
-    return {color.getSize(), std::move(fbo)};
+    return {.size = color.getSize(), .framebuffer = std::move(fbo)};
 }
 
 std::unique_ptr<gfx::OffscreenTexture> Context::createOffscreenTexture(const Size size,
                                                                        const gfx::TextureChannelDataType type) {
     MLN_TRACE_FUNC();
 
-    return std::make_unique<gl::OffscreenTexture>(*this, size, type);
+    return createOffscreenTexture(size, type, /*depth=*/true, /*stencil=*/false);
+}
+
+std::unique_ptr<gfx::OffscreenTexture> Context::createOffscreenTexture(const Size size,
+                                                                       const gfx::TextureChannelDataType type,
+                                                                       const bool depth,
+                                                                       const bool stencil) {
+    MLN_TRACE_FUNC();
+
+    return std::make_unique<gl::OffscreenTexture>(*this, size, type, depth, stencil);
 }
 
 std::unique_ptr<gfx::DrawScopeResource> Context::createDrawScopeResource() {
@@ -502,7 +520,7 @@ void Context::resetState(gfx::DepthMode depthMode, gfx::ColorMode colorMode) {
     setStencilMode(gfx::StencilMode::disabled());
     setColorMode(colorMode);
     setCullFaceMode(gfx::CullFaceMode::disabled());
-    setScissorTest({0, 0, 0, 0});
+    setScissorTest({.x = 0, .y = 0, .width = 0, .height = 0});
 }
 
 bool Context::emplaceOrUpdateUniformBuffer(gfx::UniformBufferPtr& buffer,
@@ -570,6 +588,7 @@ void Context::setDirtyState() {
     vertexBuffer.setDirty();
     bindVertexArray.setDirty();
     globalVertexArrayState.setDirty();
+    invalidateUniformBufferBindings();
 }
 
 gfx::UniqueDrawableBuilder Context::createDrawableBuilder(std::string name) {
@@ -603,18 +622,25 @@ gfx::ShaderProgramBasePtr Context::getGenericShader(gfx::ShaderRegistry& shaders
     return std::static_pointer_cast<gfx::ShaderProgramBase>(shaderGroup->getOrCreateShader(*this, {}, variant));
 }
 
-TileLayerGroupPtr Context::createTileLayerGroup(int32_t layerIndex, std::size_t initialCapacity, std::string name) {
+TileLayerGroupPtr Context::createTileLayerGroup(int32_t layerIndex,
+                                                std::size_t initialCapacity,
+                                                std::string name,
+                                                bool renderToTerrain) {
     MLN_TRACE_FUNC();
 
-    auto tileLayerGroup = std::make_shared<TileLayerGroupGL>(layerIndex, initialCapacity, std::move(name));
+    auto tileLayerGroup = std::make_shared<TileLayerGroupGL>(
+        layerIndex, initialCapacity, std::move(name), renderToTerrain);
     tileLayerGroup->setObserver(observer);
     return tileLayerGroup;
 }
 
-LayerGroupPtr Context::createLayerGroup(int32_t layerIndex, std::size_t initialCapacity, std::string name) {
+LayerGroupPtr Context::createLayerGroup(int32_t layerIndex,
+                                        std::size_t initialCapacity,
+                                        std::string name,
+                                        bool renderToTerrain) {
     MLN_TRACE_FUNC();
 
-    auto layerGroup = std::make_shared<LayerGroupGL>(layerIndex, initialCapacity, std::move(name));
+    auto layerGroup = std::make_shared<LayerGroupGL>(layerIndex, initialCapacity, std::move(name), renderToTerrain);
     layerGroup->setObserver(observer);
     return layerGroup;
 }
@@ -631,10 +657,12 @@ gfx::DynamicTexturePtr Context::createDynamicTexture(Size size, gfx::TexturePixe
     return std::make_shared<DynamicTexture>(*this, size, pixelType);
 }
 
-RenderTargetPtr Context::createRenderTarget(const Size size, const gfx::TextureChannelDataType type) {
+RenderTargetPtr Context::createRenderTarget(const Size size,
+                                            const gfx::TextureChannelDataType type,
+                                            const bool stencil) {
     MLN_TRACE_FUNC();
 
-    return std::make_shared<RenderTarget>(*this, size, type);
+    return std::make_shared<RenderTarget>(*this, size, type, stencil);
 }
 
 Framebuffer Context::createFramebuffer(const gfx::Texture2D& color) {
@@ -648,7 +676,45 @@ Framebuffer Context::createFramebuffer(const gfx::Texture2D& color) {
                                             static_cast<const gl::Texture2D&>(color).getTextureID(),
                                             0));
     checkFramebuffer();
-    return {color.getSize(), std::move(fbo)};
+    return {.size = color.getSize(), .framebuffer = std::move(fbo)};
+}
+
+Framebuffer Context::createFramebuffer(const gfx::Texture2D& color,
+                                       const gfx::Renderbuffer<gfx::RenderbufferPixelType::Depth>& depth) {
+    MLN_TRACE_FUNC();
+
+    if (color.getSize() != depth.getSize()) {
+        throw std::runtime_error("Renderbuffer size mismatch");
+    }
+    auto fbo = createFramebuffer();
+    bindFramebuffer = fbo;
+    MBGL_CHECK_ERROR(glFramebufferTexture2D(GL_FRAMEBUFFER,
+                                            GL_COLOR_ATTACHMENT0,
+                                            GL_TEXTURE_2D,
+                                            static_cast<const gl::Texture2D&>(color).getTextureID(),
+                                            0));
+    bindDepthRenderbuffer(depth);
+    checkFramebuffer();
+    return {.size = color.getSize(), .framebuffer = std::move(fbo)};
+}
+
+Framebuffer Context::createFramebuffer(
+    const gfx::Texture2D& color, const gfx::Renderbuffer<gfx::RenderbufferPixelType::DepthStencil>& depthStencil) {
+    MLN_TRACE_FUNC();
+
+    if (color.getSize() != depthStencil.getSize()) {
+        throw std::runtime_error("Renderbuffer size mismatch");
+    }
+    auto fbo = createFramebuffer();
+    bindFramebuffer = fbo;
+    MBGL_CHECK_ERROR(glFramebufferTexture2D(GL_FRAMEBUFFER,
+                                            GL_COLOR_ATTACHMENT0,
+                                            GL_TEXTURE_2D,
+                                            static_cast<const gl::Texture2D&>(color).getTextureID(),
+                                            0));
+    bindDepthStencilRenderbuffer(depthStencil);
+    checkFramebuffer();
+    return {.size = color.getSize(), .framebuffer = std::move(fbo)};
 }
 
 gfx::VertexAttributeArrayPtr Context::createVertexAttributeArray() const {
@@ -728,7 +794,7 @@ void Context::setStencilMode(const gfx::StencilMode& stencil) {
     } else {
         stencilTest = true;
         stencilMask = stencil.mask;
-        stencilOp = {stencil.fail, stencil.depthFail, stencil.pass};
+        stencilOp = {.sfail = stencil.fail, .dpfail = stencil.depthFail, .dppass = stencil.pass};
         apply_visitor([&](const auto& test) { stencilFunc = {test.func, stencil.ref, test.mask}; }, stencil.test);
     }
 }
@@ -812,6 +878,72 @@ void Context::draw(const gfx::DrawMode& drawMode,
 
     stats.numDrawCalls++;
     stats.totalDrawCalls++;
+}
+
+void Context::drawInstanced(const gfx::DrawMode& drawMode,
+                            std::size_t indexOffset,
+                            std::size_t indexLength,
+                            std::size_t instanceCount) {
+    MLN_TRACE_FUNC();
+    MLN_TRACE_FUNC_GL();
+
+    if (instanceCount <= 1) {
+        draw(drawMode, indexOffset, indexLength);
+        return;
+    }
+
+    switch (drawMode.type) {
+        case gfx::DrawModeType::Lines:
+        case gfx::DrawModeType::LineLoop:
+        case gfx::DrawModeType::LineStrip:
+            lineWidth = drawMode.size;
+            break;
+        default:
+            break;
+    }
+
+    MBGL_CHECK_ERROR(glDrawElementsInstanced(Enum<gfx::DrawModeType>::to(drawMode.type),
+                                             static_cast<GLsizei>(indexLength),
+                                             GL_UNSIGNED_SHORT,
+                                             reinterpret_cast<GLvoid*>(sizeof(uint16_t) * indexOffset),
+                                             static_cast<GLsizei>(instanceCount)));
+
+    // One GPU draw call, but it issued instanceCount worth of geometry - count it
+    // as one for the encoder-cost metric, which is the point of instancing.
+    stats.numDrawCalls++;
+    stats.totalDrawCalls++;
+}
+
+void Context::bindUniformBufferRange(uint32_t bindingIndex, uint32_t buffer, int64_t offset, int64_t size) {
+    if (uniformBufferBindings.size() <= bindingIndex) {
+        uniformBufferBindings.resize(bindingIndex + 1);
+    }
+    auto& cur = uniformBufferBindings[bindingIndex];
+    if (cur.buffer == buffer && cur.offset == offset && cur.size == size) {
+        return; // identical binding already in place - skip the redundant GL call
+    }
+    cur = {.buffer = buffer, .offset = offset, .size = size};
+    MBGL_CHECK_ERROR(glBindBufferRange(GL_UNIFORM_BUFFER,
+                                       static_cast<GLuint>(bindingIndex),
+                                       static_cast<GLuint>(buffer),
+                                       static_cast<GLintptr>(offset),
+                                       static_cast<GLsizeiptr>(size)));
+}
+
+void Context::unbindUniformBuffer(uint32_t bindingIndex) {
+    if (uniformBufferBindings.size() <= bindingIndex) {
+        uniformBufferBindings.resize(bindingIndex + 1);
+    }
+    auto& cur = uniformBufferBindings[bindingIndex];
+    if (cur.buffer == 0) {
+        return;
+    }
+    cur = {.buffer = 0, .offset = -1, .size = -1};
+    MBGL_CHECK_ERROR(glBindBufferBase(GL_UNIFORM_BUFFER, static_cast<GLuint>(bindingIndex), 0));
+}
+
+void Context::invalidateUniformBufferBindings() {
+    uniformBufferBindings.clear();
 }
 
 void Context::performCleanup() {

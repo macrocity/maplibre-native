@@ -8,13 +8,17 @@
 
 namespace mln {
 
-LayerGroupBase::LayerGroupBase(int32_t layerIndex_, std::string name_, Type type_)
+LayerGroupBase::LayerGroupBase(int32_t layerIndex_, std::string name_, Type type_, bool renderToTerrain_)
     : type(type_),
       layerIndex(layerIndex_),
-      name(std::move(name_)) {}
+      name(std::move(name_)),
+      renderToTerrain(renderToTerrain_) {}
 
-TileLayerGroup::TileLayerGroup(int32_t layerIndex_, std::size_t initialCapacity, std::string name_)
-    : LayerGroupBase(layerIndex_, std::move(name_), LayerGroupBase::Type::TileLayerGroup) {
+TileLayerGroup::TileLayerGroup(int32_t layerIndex_,
+                               std::size_t initialCapacity,
+                               std::string name_,
+                               bool renderToTerrain_)
+    : LayerGroupBase(layerIndex_, std::move(name_), LayerGroupBase::Type::TileLayerGroup, renderToTerrain_) {
     drawablesByTile.reserve(initialCapacity);
 }
 
@@ -28,13 +32,13 @@ static const gfx::UniqueDrawable no_tile;
 
 std::size_t TileLayerGroup::getDrawableCount(mln::RenderPass pass, const OverscaledTileID& id) const {
     assert(drawablesByTile.size() == sortedDrawables.size());
-    const auto range = drawablesByTile.equal_range({pass, id});
+    const auto range = drawablesByTile.equal_range({.renderPass = pass, .tileID = id});
     return std::distance(range.first, range.second);
 }
 
 std::vector<gfx::UniqueDrawable> TileLayerGroup::removeDrawables(mln::RenderPass pass, const OverscaledTileID& id) {
     assert(drawablesByTile.size() == sortedDrawables.size());
-    const auto range = drawablesByTile.equal_range({pass, id});
+    const auto range = drawablesByTile.equal_range({.renderPass = pass, .tileID = id});
     std::vector<gfx::UniqueDrawable> result(std::distance(range.first, range.second));
     std::transform(
         std::make_move_iterator(range.first), std::make_move_iterator(range.second), result.begin(), [](auto&& pair) {

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace mln {
 namespace vulkan {
@@ -51,6 +52,8 @@ constexpr uint32_t globalDescriptorPoolSize = 2 * 1;
 constexpr uint32_t layerDescriptorPoolSize = 2 * 256;
 constexpr uint32_t drawableUniformDescriptorPoolSize = 2 * 1024;
 constexpr uint32_t drawableImageDescriptorPoolSize = drawableUniformDescriptorPoolSize / 2;
+
+constexpr uint8_t maximumSurfaceUpdateRetries = 3;
 
 namespace {
 std::mutex glslangMutex;
@@ -249,35 +252,11 @@ void Context::requestSurfaceUpdate(bool useDelay) {
     surfaceUpdateLatency = useDelay ? backend.getMaxFrames() * 3 : 0;
 }
 
-bool Context::waitFrame() const {
-    MLN_TRACE_FUNC();
-    MBGL_VERIFY_THREAD(tid);
-
-    const auto& device = backend.getDevice();
-    const auto& dispatcher = backend.getDispatcher();
-    auto& frame = frameResources[frameResourceIndex];
-    constexpr uint64_t timeout = std::numeric_limits<uint64_t>::max();
-
-    const vk::Result waitFenceResult = device->waitForFences(
-        1, &frame.flightFrameFence.get(), VK_TRUE, timeout, dispatcher);
-    if (waitFenceResult != vk::Result::eSuccess) {
-        mln::Log::Error(mln::Event::Render, "Wait fence failed");
-        return false;
-    }
-
-    return true;
-}
-
-void Context::beginFrame() {
-    MLN_TRACE_FUNC();
-    MBGL_VERIFY_THREAD(tid);
-
-    frameResourceIndex = (frameResourceIndex + 1) % frameResources.size();
-
-    const auto& device = backend.getDevice();
-    const auto& dispatcher = backend.getDispatcher();
+void Context::pollSurfaceUpdate() {
     auto& renderableResource = backend.getDefaultRenderable().getResource<SurfaceRenderableResource>();
-    const auto& platformSurface = renderableResource.getPlatformSurface();
+    if (!renderableResource.getPlatformSurface()) {
+        return;
+    }
 
     // poll for surface transform updates if enabled
     const int32_t surfaceTransformPollingInterval = renderableResource.getSurfaceTransformPollingInterval();
@@ -292,71 +271,124 @@ void Context::beginFrame() {
             ++currentFrameCount;
         }
     }
+}
 
-    if (platformSurface && surfaceUpdateRequested && --surfaceUpdateLatency <= 0) {
-        renderableResource.recreateSwapchain();
+void Context::updateSurface() {
+    auto& renderableImpl = static_cast<Renderable&>(backend.getDefaultRenderable());
+    auto& renderableResource = renderableImpl.getResource<SurfaceRenderableResource>();
 
-        // we wait for an idle device to recreate the swapchain
-        // so it's a good opportunity to delete all queued items
-        for (auto& frame : frameResources) {
-            frame.runDeletionQueue(*this);
+    // The request stays pending if this throws, so the next frame retries it
+    renderableResource.recreateSwapchain(surfaceLost);
+    surfaceLost = false;
+
+    // we wait for an idle device to recreate the swapchain
+    // so it's a good opportunity to delete all queued items
+    for (auto& frame : frameResources) {
+        frame.runDeletionQueue(*this);
+    }
+
+    // sync resources with swapchain
+    frameResourceIndex = 0;
+    surfaceUpdateRequested = false;
+
+    // update renderable size
+    if (renderableResource.hasSurfaceTransformSupport()) {
+        const auto& extent = renderableResource.getExtent();
+        renderableImpl.setSize({extent.width, extent.height});
+    }
+}
+
+bool Context::waitFrame() const {
+    MLN_TRACE_FUNC();
+    MBGL_VERIFY_THREAD(tid);
+
+    const auto& device = backend.getDevice();
+    const auto& dispatcher = backend.getDispatcher();
+    auto& frame = frameResources[frameResourceIndex];
+    constexpr uint64_t timeout = std::numeric_limits<uint64_t>::max();
+
+    const vk::Result waitFenceResult = device->waitForFences(
+        1, &frame.flightFrameFence.get(), VK_TRUE, timeout, dispatcher);
+    return waitFenceResult == vk::Result::eSuccess;
+}
+
+void Context::beginFrame() {
+    MLN_TRACE_FUNC();
+    MBGL_VERIFY_THREAD(tid);
+
+    frameResourceIndex = (frameResourceIndex + 1) % frameResources.size();
+
+    const auto& device = backend.getDevice();
+    const auto& dispatcher = backend.getDispatcher();
+    auto& renderableResource = backend.getDefaultRenderable().getResource<SurfaceRenderableResource>();
+    const auto& platformSurface = renderableResource.getPlatformSurface();
+
+    pollSurfaceUpdate();
+
+    // a lost surface may have been destroyed by a failed recreation
+    if ((platformSurface || surfaceLost) && surfaceUpdateRequested && --surfaceUpdateLatency <= 0) {
+        updateSurface();
+    }
+
+    int8_t attempt = 0;
+    for (; std::cmp_less(attempt, maximumSurfaceUpdateRetries); ++attempt) {
+        if (!waitFrame()) {
+            throw std::runtime_error("waitFrame failed");
         }
 
-        // sync resources with swapchain
-        frameResourceIndex = 0;
-        surfaceUpdateRequested = false;
+        frameResources[frameResourceIndex].runDeletionQueue(*this);
 
-        // update renderable size
-        if (renderableResource.hasSurfaceTransformSupport()) {
-            const auto& extent = renderableResource.getExtent();
+        if (platformSurface) {
+            MLN_TRACE_ZONE(acquireNextImageKHR);
+            try {
+                const vk::ResultValue acquireImageResult = device->acquireNextImageKHR(
+                    renderableResource.getSwapchain().get(),
+                    renderableResource.getAcquireTimeout(),
+                    renderableResource.getAcquireSemaphore(),
+                    nullptr,
+                    dispatcher);
 
-            auto& renderable = static_cast<Renderable&>(backend.getDefaultRenderable());
-            renderable.setSize({extent.width, extent.height});
+                if (acquireImageResult.result == vk::Result::eSuccess) {
+                    renderableResource.setAcquiredImageIndex(acquireImageResult.value);
+                } else if (acquireImageResult.result == vk::Result::eSuboptimalKHR) {
+                    renderableResource.setAcquiredImageIndex(acquireImageResult.value);
+                    requestSurfaceUpdate();
+                } else if (acquireImageResult.result == vk::Result::eTimeout ||
+                           acquireImageResult.result == vk::Result::eNotReady) {
+                    // No image or semaphore signal belongs to this frame. Leave its fence
+                    // signaled and abort before recording or submitting any commands.
+                    throw SurfaceNotReady();
+                } else {
+                    mln::Log::Error(
+                        mln::Event::Render,
+                        "acquireNextImageKHR result: " + std::to_string(static_cast<int>(acquireImageResult.result)));
+                }
+
+            } catch (const vk::OutOfDateKHRError&) {
+                requestSurfaceUpdate(false);
+                updateSurface();
+                continue;
+            } catch (const vk::SurfaceLostKHRError&) {
+                surfaceLost = true;
+                requestSurfaceUpdate(false);
+                updateSurface();
+                continue;
+            }
+        } else {
+            renderableResource.setAcquiredImageIndex(frameResourceIndex);
         }
+
+        // acquire successful
+        break;
+    }
+
+    if (std::cmp_greater_equal(attempt, maximumSurfaceUpdateRetries)) {
+        throw std::runtime_error("acquireNextImageKHR failed");
     }
 
     backend.startFrameCapture();
 
     auto& frame = frameResources[frameResourceIndex];
-    constexpr uint64_t timeout = std::numeric_limits<uint64_t>::max();
-
-    if (!waitFrame()) {
-        return;
-    }
-
-    frame.runDeletionQueue(*this);
-
-    if (platformSurface) {
-        MLN_TRACE_ZONE(acquireNextImageKHR);
-        try {
-            const vk::ResultValue acquireImageResult = device->acquireNextImageKHR(
-                renderableResource.getSwapchain().get(),
-                timeout,
-                renderableResource.getAcquireSemaphore(),
-                nullptr,
-                dispatcher);
-
-            if (acquireImageResult.result == vk::Result::eSuccess) {
-                renderableResource.setAcquiredImageIndex(acquireImageResult.value);
-            } else if (acquireImageResult.result == vk::Result::eSuboptimalKHR) {
-                renderableResource.setAcquiredImageIndex(acquireImageResult.value);
-                requestSurfaceUpdate();
-            } else {
-                mln::Log::Error(
-                    mln::Event::Render,
-                    "acquireNextImageKHR result: " + std::to_string(static_cast<int>(acquireImageResult.result)));
-            }
-
-        } catch (const vk::OutOfDateKHRError& e) {
-            // request an update and restart frame
-            requestSurfaceUpdate(false);
-            beginFrame();
-            return;
-        }
-    } else {
-        renderableResource.setAcquiredImageIndex(frameResourceIndex);
-    }
-
     frame.commandBuffer->reset(vk::CommandBufferResetFlagBits::eReleaseResources, dispatcher);
     frame.commandBuffer->begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit), dispatcher);
 
@@ -414,6 +446,10 @@ void Context::submitFrame() {
             }
         } catch (const vk::OutOfDateKHRError& e) {
             requestSurfaceUpdate(false);
+        } catch (const vk::SurfaceLostKHRError&) {
+            // the frame was submitted, recreate the surface before the next one
+            surfaceLost = true;
+            requestSurfaceUpdate(false);
         }
     }
 
@@ -467,14 +503,21 @@ gfx::ShaderProgramBasePtr Context::getGenericShader(gfx::ShaderRegistry& shaders
     return std::static_pointer_cast<gfx::ShaderProgramBase>(std::move(shader));
 }
 
-TileLayerGroupPtr Context::createTileLayerGroup(int32_t layerIndex, std::size_t initialCapacity, std::string name) {
-    auto tileLayerGroup = std::make_shared<TileLayerGroup>(layerIndex, initialCapacity, std::move(name));
+TileLayerGroupPtr Context::createTileLayerGroup(int32_t layerIndex,
+                                                std::size_t initialCapacity,
+                                                std::string name,
+                                                bool renderToTerrain) {
+    auto tileLayerGroup = std::make_shared<TileLayerGroup>(
+        layerIndex, initialCapacity, std::move(name), renderToTerrain);
     tileLayerGroup->setObserver(observer);
     return tileLayerGroup;
 }
 
-LayerGroupPtr Context::createLayerGroup(int32_t layerIndex, std::size_t initialCapacity, std::string name) {
-    auto layerGroup = std::make_shared<LayerGroup>(layerIndex, initialCapacity, name);
+LayerGroupPtr Context::createLayerGroup(int32_t layerIndex,
+                                        std::size_t initialCapacity,
+                                        std::string name,
+                                        bool renderToTerrain) {
+    auto layerGroup = std::make_shared<LayerGroup>(layerIndex, initialCapacity, name, renderToTerrain);
     layerGroup->setObserver(observer);
     return layerGroup;
 }
@@ -500,8 +543,10 @@ gfx::DynamicTexturePtr Context::createDynamicTexture(Size size, gfx::TexturePixe
     return std::make_shared<DynamicTexture>(*this, size, pixelType);
 }
 
-RenderTargetPtr Context::createRenderTarget(const Size size, const gfx::TextureChannelDataType type) {
-    return std::make_shared<RenderTarget>(*this, size, type);
+RenderTargetPtr Context::createRenderTarget(const Size size,
+                                            const gfx::TextureChannelDataType type,
+                                            const bool stencil) {
+    return std::make_shared<RenderTarget>(*this, size, type, stencil);
 }
 
 std::unique_ptr<gfx::OffscreenTexture> Context::createOffscreenTexture(Size size,
@@ -512,7 +557,7 @@ std::unique_ptr<gfx::OffscreenTexture> Context::createOffscreenTexture(Size size
 }
 
 std::unique_ptr<gfx::OffscreenTexture> Context::createOffscreenTexture(Size size, gfx::TextureChannelDataType type) {
-    return createOffscreenTexture(size, type, false, false);
+    return createOffscreenTexture(size, type, /*depth=*/true, /*stencil=*/false);
 }
 
 std::unique_ptr<gfx::RenderbufferResource> Context::createRenderbufferResource(gfx::RenderbufferPixelType, Size) {
@@ -543,15 +588,20 @@ void Context::bindGlobalUniformBuffers(gfx::RenderPass& renderPass) const noexce
     auto& renderPassImpl = static_cast<RenderPass&>(renderPass);
     auto& context = const_cast<Context&>(*this);
 
-    auto& renderableResource = renderPassImpl.getDescriptor().renderable.getResource<SurfaceRenderableResource>();
-    if (renderableResource.hasSurfaceTransformSupport()) {
-        const float surfaceRotation = renderableResource.getRotation();
-        const float sinRot = std::sin(surfaceRotation);
-        const float cosRot = std::cos(surfaceRotation);
+    // The rotation is the swapchain's even in a pass that draws into an offscreen render target: these
+    // passes come first in a frame, and the terrain depth target they draw and read is in swapchain space.
+    auto& renderableResource = backend.getDefaultRenderable().getResource<RenderableResource>();
+    if (renderableResource.isSurface()) {
+        auto& surfaceResource = static_cast<SurfaceRenderableResource&>(renderableResource);
+        if (surfaceResource.hasSurfaceTransformSupport()) {
+            const float surfaceRotation = surfaceResource.getRotation();
+            const float sinRot = std::sin(surfaceRotation);
+            const float cosRot = std::cos(surfaceRotation);
 
-        const shaders::GlobalPlatformParamsUBO platformUBO = {.surfaceRotation = {cosRot, -sinRot, sinRot, cosRot}};
-        context.globalUniformBuffers.createOrUpdate(
-            shaders::idGlobalPlatformParamsUBO, &platformUBO, sizeof(platformUBO), context);
+            const shaders::GlobalPlatformParamsUBO platformUBO = {.surfaceRotation = {cosRot, -sinRot, sinRot, cosRot}};
+            context.globalUniformBuffers.createOrUpdate(
+                shaders::idGlobalPlatformParamsUBO, &platformUBO, sizeof(platformUBO), context);
+        }
     }
 
     context.globalUniformBuffers.bindDescriptorSets(renderPassImpl.getEncoder());
@@ -631,8 +681,10 @@ bool Context::renderTileClippingMasks(gfx::RenderPass& renderPass,
     const auto& pipeline = shaderImpl.getPipeline(clipping.pipelineInfo);
 
     commandBuffer->bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline.get(), dispatcher);
-    clipping.pipelineInfo.setScissorRect(
-        {0, 0, clipping.pipelineInfo.viewExtent.width, clipping.pipelineInfo.viewExtent.height});
+    clipping.pipelineInfo.setScissorRect({.x = 0,
+                                          .y = 0,
+                                          .width = static_cast<uint32_t>(clipping.pipelineInfo.viewport.width),
+                                          .height = static_cast<uint32_t>(clipping.pipelineInfo.viewport.height)});
     clipping.pipelineInfo.setDynamicValues(backend, commandBuffer);
 
     const std::array<vk::Buffer, 1> vertexBuffers = {clipping.vertexBuffer->getVulkanBuffer()};
@@ -641,7 +693,18 @@ bool Context::renderTileClippingMasks(gfx::RenderPass& renderPass,
     commandBuffer->bindVertexBuffers(0, vertexBuffers, offset, dispatcher);
     commandBuffer->bindIndexBuffer(clipping.indexBuffer->getVulkanBuffer(), 0, vk::IndexType::eUint16, dispatcher);
 
-    auto& renderableResource = renderPassImpl.getDescriptor().renderable.getResource<SurfaceRenderableResource>();
+    // Cast to the polymorphic base, not SurfaceRenderableResource: this render pass's
+    // renderable is the main window surface for ordinary rendering, but an offscreen
+    // OffscreenTextureResource for a terrain drape target (render_target.cpp) - an
+    // unrelated sibling type. getResource<T>() is an unchecked static_cast, so casting
+    // to the concrete surface type here reinterpreted an OffscreenTextureResource's
+    // memory as a SurfaceRenderableResource and read garbage for the rotation, which
+    // corrupted the tile-clipping-mask matrix and made every draped drawable that
+    // stencil-tests against it (color-relief, hillshade, ...) fail to render. The base
+    // class's default getRotation() (0, correct for an orthographic drape target) is
+    // picked up automatically via virtual dispatch for OffscreenTextureResource, while
+    // SurfaceRenderableResource still overrides it with the real device rotation.
+    auto& renderableResource = renderPassImpl.getDescriptor().renderable.getResource<RenderableResource>();
     const float rad = renderableResource.getRotation();
     const mat4 rotationMat = {
         std::cos(rad), -std::sin(rad), 0, 0, std::sin(rad), std::cos(rad), 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -871,11 +934,15 @@ void Context::buildUniformDescriptorSetLayout(vk::UniqueDescriptorSetLayout& lay
 
 void Context::buildImageDescriptorSetLayout() {
     std::vector<vk::DescriptorSetLayoutBinding> bindings;
+    bindings.reserve(shaders::maxTextureCountPerShader);
 
     for (size_t i = 0; i < shaders::maxTextureCountPerShader; ++i) {
         bindings.push_back(vk::DescriptorSetLayoutBinding()
                                .setBinding(static_cast<uint32_t>(i))
-                               .setStageFlags(vk::ShaderStageFlagBits::eFragment)
+                               // vertex stage included for shaders that sample in the vertex
+                               // shader, e.g. the terrain DEM displacement
+                               .setStageFlags(vk::ShaderStageFlags() | vk::ShaderStageFlagBits::eVertex |
+                                              vk::ShaderStageFlagBits::eFragment)
                                .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
                                .setDescriptorCount(1));
     }
@@ -916,7 +983,9 @@ const vk::UniquePipelineLayout& Context::getGeneralPipelineLayout() {
     if (generalPipelineLayout) return generalPipelineLayout;
 
     const auto stages = vk::ShaderStageFlags() | vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-    const auto pushConstant = vk::PushConstantRange().setSize(sizeof(uint32_t)).setStageFlags(stages);
+    // ubo_index at offset 0 plus the drape target tile at offset 16
+    // (see shaders::DrawablePushConstants)
+    const auto pushConstant = vk::PushConstantRange().setSize(32).setStageFlags(stages);
 
     const std::vector<vk::DescriptorSetLayout> layouts = {
         globalUniformDescriptorSetLayout.get(),
@@ -958,6 +1027,15 @@ const vk::UniquePipelineLayout& Context::getPushConstantPipelineLayout() {
     backend.setDebugName(pushConstantPipelineLayout.get(), "PipelineLayout_pushConstants");
 
     return pushConstantPipelineLayout;
+}
+
+vk::PipelineCache Context::getPipelineCache() {
+    if (!pipelineCache) {
+        pipelineCache = backend.getDevice()->createPipelineCacheUnique(
+            vk::PipelineCacheCreateInfo(), nullptr, backend.getDispatcher());
+        backend.setDebugName(pipelineCache.get(), "PipelineCache");
+    }
+    return pipelineCache.get();
 }
 
 void Context::FrameResources::runDeletionQueue(Context& context) {

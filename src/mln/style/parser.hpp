@@ -5,10 +5,12 @@
 #include <mln/style/source.hpp>
 #include <mln/style/light.hpp>
 #include <mln/style/projection.hpp>
+#include <mln/style/terrain.hpp>
 
 #include <mln/text/glyph.hpp>
 
 #include <mln/util/constants.hpp>
+#include <mln/util/feature.hpp>
 #include <mln/util/rapidjson.hpp>
 #include <mln/util/font_stack.hpp>
 #include <mln/util/geo.hpp>
@@ -41,6 +43,11 @@ public:
     TransitionOptions transition{{util::DEFAULT_TRANSITION_DURATION}};
     Light light;
     Projection projection;
+    std::optional<Terrain> terrain;
+
+    // Default values of the root "state" property, keyed by state property
+    // name, used by the "global-state" expression.
+    GlobalStateMap globalStateDefaults;
 
     std::string name;
     LatLng latLng;
@@ -57,6 +64,8 @@ private:
     void parseTransition(const JSValue&);
     void parseLight(const JSValue&);
     void parseProjection(const JSValue&);
+    void parseTerrain(const JSValue&);
+    void parseState(const JSValue&);
     void parseSources(const JSValue&);
     void parseSprites(const JSValue&);
     void parseLayers(const JSValue&);

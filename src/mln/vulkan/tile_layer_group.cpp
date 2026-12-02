@@ -15,8 +15,11 @@
 namespace mln {
 namespace vulkan {
 
-TileLayerGroup::TileLayerGroup(int32_t layerIndex_, std::size_t initialCapacity, std::string name_)
-    : mln::TileLayerGroup(layerIndex_, initialCapacity, std::move(name_)),
+TileLayerGroup::TileLayerGroup(int32_t layerIndex_,
+                               std::size_t initialCapacity,
+                               std::string name_,
+                               bool renderToTerrain_)
+    : mln::TileLayerGroup(layerIndex_, initialCapacity, std::move(name_), renderToTerrain_),
       uniformBuffers(DescriptorSetType::Layer,
                      shaders::globalUBOCount,
                      shaders::maxSSBOCountPerLayer,
@@ -102,7 +105,9 @@ void TileLayerGroup::render(RenderOrchestrator&, PaintParameters& parameters) {
         if (features3d) {
             auto& drawableImpl = static_cast<Drawable&>(drawable);
 
-            const auto& depth = drawableImpl.getEnableDepth() ? depthMode3d.value() : gfx::DepthMode::disabled();
+            auto depth = drawableImpl.getEnableDepth() ? depthMode3d.value() : gfx::DepthMode::disabled();
+            if (drawableImpl.getEnableDepth() && drawableImpl.getDepthMaskFor3D())
+                depth.mask = *drawableImpl.getDepthMaskFor3D();
             drawableImpl.setDepthModeFor3D(depth);
 
             const auto& stencil = drawableImpl.getEnableStencil() ? stencilMode3d.value()

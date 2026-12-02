@@ -167,7 +167,7 @@ void RenderSymbolLayer::evaluate(const PropertyEvaluationParameters& parameters)
     const auto& layout = impl_cast(baseImpl).layout;
 
     if (hasFormatSectionOverrides) {
-        SymbolLayerPaintPropertyOverrides::setOverrides(layout, evaluated);
+        SymbolLayerPaintPropertyOverrides::setOverrides(layout, evaluated, unevaluated, parameters.globalState);
     }
 
     const auto hasIconOpacity = evaluated.get<style::IconColor>().constantOr(IconColor::defaultValue()).a > 0 ||
@@ -199,6 +199,7 @@ bool RenderSymbolLayer::hasCrossfade() const {
 
 void RenderSymbolLayer::prepare(const LayerPrepareParameters& params) {
     renderTiles = params.source->getRenderTilesSortedByYPosition();
+    dropTilesBelowMinZoom(params);
 
     updateRenderTileIDs();
     addRenderPassesFromTiles();
@@ -537,9 +538,6 @@ void RenderSymbolLayer::captureRenderedFeatures(const RenderTile& tile,
     constexpr bool inViewportPixelUnits = false;
     constexpr bool nearClipped = false;
     constexpr bool aligned = false;
-    constexpr bool is3d = false;
-    constexpr bool enableDepth = true;
-    constexpr std::int32_t subLayerIndex = 1;
 
     const auto textTranslation = evaluated.get<TextTranslate>();
     const auto iconTranslation = evaluated.get<IconTranslate>();
@@ -566,13 +564,9 @@ void RenderSymbolLayer::captureRenderedFeatures(const RenderTile& tile,
         return LayerTweaker::getTileMatrix(tileID,
                                            state,
                                            transformParams,
-                                           layerIndex,
                                            translation,
                                            translationAnchor,
                                            origin,
-                                           is3d,
-                                           enableDepth,
-                                           subLayerIndex,
                                            nearClipped,
                                            inViewportPixelUnits,
                                            aligned);
@@ -810,7 +804,7 @@ void RenderSymbolLayer::update(gfx::ShaderRegistry& shaders,
 
     // Set up a layer group
     if (!layerGroup) {
-        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID())) {
+        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID(), false)) {
             setLayerGroup(std::move(layerGroup_), changes);
         }
     }
@@ -823,7 +817,7 @@ void RenderSymbolLayer::update(gfx::ShaderRegistry& shaders,
     const auto& getCollisionTileLayerGroup = [&] {
         if (!collisionTileLayerGroup) {
             collisionTileLayerGroup = context.createTileLayerGroup(
-                layerIndex, /*initialCapacity=*/64, getID() + "-collision");
+                layerIndex, /*initialCapacity=*/64, getID() + "-collision", false);
             if (collisionTileLayerGroup) {
                 activateLayerGroup(collisionTileLayerGroup, true, changes);
             }
@@ -865,19 +859,13 @@ void RenderSymbolLayer::update(gfx::ShaderRegistry& shaders,
     stats.drawablesRemoved += tileLayerGroup->removeDrawablesIf([&](gfx::Drawable& drawable) {
         // If the render pass has changed or the tile has  dropped out of the cover set, remove it.
         const auto& tileID = drawable.getTileID();
-        if (drawable.getRenderPass() != passes || (tileID && !hasRenderTile(*tileID))) {
-            return true;
-        }
-        return false;
+        return drawable.getRenderPass() != passes || (tileID && !hasRenderTile(*tileID));
     });
     if (collisionTileLayerGroup) {
         stats.drawablesRemoved += collisionTileLayerGroup->removeDrawablesIf([&](gfx::Drawable& drawable) {
             // If the render pass has changed or the tile has  dropped out of the cover set, remove it.
             const auto& tileID = drawable.getTileID();
-            if (drawable.getRenderPass() != passes || (tileID && !hasRenderTile(*tileID))) {
-                return true;
-            }
-            return false;
+            return drawable.getRenderPass() != passes || (tileID && !hasRenderTile(*tileID));
         });
     }
 

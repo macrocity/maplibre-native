@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.25 FATAL_ERROR)
 
 option(MLN_WITH_CORE_ONLY "Build only the core bits, no platform code" OFF)
 option(MLN_WITH_PLUGINS "Build source-bound native plugin layers" OFF)
+option(MLN_WITH_LEGACY_ANNOTATIONS "Build the legacy annotation API and add its source and layer to every style" ON)
 option(MLN_WITH_CLANG_TIDY "Build with clang-tidy checks enabled" OFF)
 option(MLN_WITH_COVERAGE "Enable code coverage collection" OFF)
 option(MLN_WITH_QT "Build MapLibre Native Qt bindings" OFF)
@@ -16,6 +17,7 @@ option(MLN_WITH_METAL "Build with Metal renderer" OFF)
 option(MLN_WITH_WEBGPU "Build with WebGPU renderer" OFF)
 option(MLN_WITH_PMTILES "Build with PMTiles support" ON)
 option(MLN_WITH_WERROR "Make all compilation warnings errors" ON)
+option(MLN_WITH_TOOLS "Build the command line tools in bin/" OFF)
 option(MLN_USE_UNORDERED_DENSE "Use ankerl dense containers for performance" ON)
 option(MLN_USE_TRACY "Enable Tracy instrumentation" OFF)
 option(MLN_USE_RUST "Use components in Rust" OFF)
@@ -70,8 +72,6 @@ add_library(
     mbgl-compiler-options INTERFACE
 )
 
-set(UBSAN_BLACKLIST ${PROJECT_SOURCE_DIR}/scripts/ubsan.blacklist)
-
 if (MLN_WITH_SANITIZER)
     message(STATUS "MLN_WITH_SANITIZER is enabled, using \"${MLN_WITH_SANITIZER}\" sanitizer")
 endif()
@@ -85,16 +85,8 @@ target_compile_options(
         $<$<BOOL:${MLN_WITH_SANITIZER}>:-fno-optimize-sibling-calls>
         $<$<STREQUAL:${MLN_WITH_SANITIZER},address>:-fsanitize=address>
         $<$<STREQUAL:${MLN_WITH_SANITIZER},thread>:-fsanitize=thread>
-        $<$<STREQUAL:${MLN_WITH_SANITIZER},undefined>:-fsanitize=implicit-conversion,
-        -fsanitize-blacklist=${UBSAN_BLACKLIST}>
-        $<$<STREQUAL:${MLN_WITH_SANITIZER},undefined>:-fsanitize=undefined,
-        -fsanitize-blacklist=${UBSAN_BLACKLIST}>
-        $<$<STREQUAL:${MLN_WITH_SANITIZER},undefined>:-fsanitize=unsigned-integer-overflow,
-        -fsanitize-blacklist=${UBSAN_BLACKLIST}>
-        $<$<STREQUAL:${MLN_WITH_SANITIZER},undefined>:-fsanitize=nullability,
-        -fsanitize-blacklist=${UBSAN_BLACKLIST}>
-        $<$<STREQUAL:${MLN_WITH_SANITIZER},undefined>:-fsanitize=float-divide-by-zero,
-        -fsanitize-blacklist=${UBSAN_BLACKLIST}>
+        $<$<STREQUAL:${MLN_WITH_SANITIZER},undefined>:-fsanitize=undefined>
+        $<$<STREQUAL:${MLN_WITH_SANITIZER},undefined>:-fno-sanitize-recover=undefined>
         $<$<PLATFORM_ID:iOS>:-fembed-bitcode>
         $<$<AND:$<OR:$<COMPILE_LANGUAGE:CXX>,$<COMPILE_LANGUAGE:OBJCXX>>,$<NOT:$<OR:$<BOOL:${MLN_WITH_RTTI}>,$<CXX_COMPILER_ID:MSVC>>>>:-fno-rtti>
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<PLATFORM_ID:Windows>>>:-Wall>
@@ -156,6 +148,13 @@ endif()
 
 include(cmake/plugins.cmake)
 
+if(NOT MLN_WITH_LEGACY_ANNOTATIONS)
+    target_compile_definitions(
+        mbgl-core
+        PUBLIC MLN_LEGACY_ANNOTATIONS_DISABLED
+    )
+endif()
+
 # Override visibility for mbgl-core when building amalgamation
 if(MLN_CREATE_AMALGAMATION)
     target_compile_options(mbgl-core PRIVATE
@@ -182,6 +181,7 @@ list(APPEND INCLUDE_FILES
     ${PROJECT_SOURCE_DIR}/include/mln/renderer/layer_group.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/renderer/layer_tweaker.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/renderer/render_target.hpp
+    ${PROJECT_SOURCE_DIR}/include/mln/renderer/terrain_cache_policy.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/shaders/shader_program_base.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/util/suppress_copies.hpp
 )
@@ -198,6 +198,7 @@ list(APPEND SRC_FILES
     ${PROJECT_SOURCE_DIR}/src/mln/gfx/gpu_expression.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/gfx/hillshade_prepare_drawable_data.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/gfx/color_relief_drawable_data.hpp
+    ${PROJECT_SOURCE_DIR}/src/mln/gfx/image_drawable_data.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/gfx/line_drawable_data.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/gfx/symbol_drawable_data.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/gfx/collision_drawable_data.hpp
@@ -208,6 +209,10 @@ list(APPEND SRC_FILES
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layer_group.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/tile_layer_group.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layer_tweaker.cpp
+    ${PROJECT_SOURCE_DIR}/src/mln/renderer/render_terrain.cpp
+    ${PROJECT_SOURCE_DIR}/src/mln/renderer/terrain_elevation_index.cpp
+    ${PROJECT_SOURCE_DIR}/src/mln/renderer/dem_elevation_provider.cpp
+    ${PROJECT_SOURCE_DIR}/src/mln/renderer/texture_pool.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/background_layer_tweaker.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/background_layer_tweaker.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/circle_layer_tweaker.cpp
@@ -232,6 +237,7 @@ list(APPEND SRC_FILES
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/raster_layer_tweaker.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/symbol_layer_tweaker.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/symbol_layer_tweaker.hpp
+    ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/terrain_layer_tweaker.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/collision_layer_tweaker.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/renderer/layers/collision_layer_tweaker.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/shaders/shader_program_base.cpp
@@ -338,6 +344,7 @@ list(APPEND INCLUDE_FILES
     ${PROJECT_SOURCE_DIR}/include/mln/style/conversion/rotation.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/conversion/source.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/conversion/source_options.hpp
+    ${PROJECT_SOURCE_DIR}/include/mln/style/conversion/terrain.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/conversion/tileset.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/conversion/transition_options.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/expression/assertion.hpp
@@ -418,6 +425,8 @@ list(APPEND INCLUDE_FILES
     ${PROJECT_SOURCE_DIR}/include/mln/style/style_property.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/style.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/transition_options.hpp
+    ${PROJECT_SOURCE_DIR}/include/mln/style/terrain.hpp
+    ${PROJECT_SOURCE_DIR}/include/mln/style/terrain_observer.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/types.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/undefined.hpp
     ${PROJECT_SOURCE_DIR}/include/mln/style/variable_anchor_offset_collection.hpp
@@ -722,6 +731,8 @@ list(APPEND SRC_FILES
     ${PROJECT_SOURCE_DIR}/src/mln/storage/resource_transform.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/storage/response.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/collection.hpp
+    ${PROJECT_SOURCE_DIR}/src/mln/style/terrain.cpp
+    ${PROJECT_SOURCE_DIR}/src/mln/style/terrain_impl.hpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/color_ramp_property_value.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/constant.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/sprite.cpp
@@ -743,6 +754,7 @@ list(APPEND SRC_FILES
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/source.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/source_options.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/stringify.hpp
+    ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/terrain.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/tileset.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/conversion/transition_options.cpp
     ${PROJECT_SOURCE_DIR}/src/mln/style/custom_tile_loader.cpp
@@ -1275,6 +1287,7 @@ if(_can_export)
 endif()
 
 if(MLN_WITH_VULKAN)
+    include(${PROJECT_SOURCE_DIR}/vendor/glslang.cmake)
     include(${PROJECT_SOURCE_DIR}/vendor/vulkan.cmake)
 
     target_link_libraries(
@@ -1327,6 +1340,8 @@ endif()
 
 include(${PROJECT_SOURCE_DIR}/scripts/license.cmake)
 
+include(${PROJECT_SOURCE_DIR}/platform/default/sources.cmake)
+
 if(MLN_WITH_QT)
     include(${PROJECT_SOURCE_DIR}/platform/qt/qt.cmake)
 elseif(CMAKE_SYSTEM_NAME STREQUAL Android)
@@ -1347,6 +1362,7 @@ else()
     message(FATAL_ERROR "Unsupported target platform: " ${CMAKE_SYSTEM_NAME})
 endif()
 
+add_subdirectory(${PROJECT_SOURCE_DIR}/bin)
 add_subdirectory(${PROJECT_SOURCE_DIR}/test)
 add_subdirectory(${PROJECT_SOURCE_DIR}/benchmark)
 add_subdirectory(${PROJECT_SOURCE_DIR}/render-test)

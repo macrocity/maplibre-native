@@ -150,8 +150,13 @@ std::unique_ptr<RenderItem> RenderImageSource::createRenderItem() {
 void RenderImageSource::prepare(const SourcePrepareParameters&) {
     MLN_TRACE_FUNC();
     assert(!renderData);
-    renderData = std::make_unique<ImageSourceRenderData>(
-        bucket, isLoaded() ? tileIds : std::vector<UnwrappedTileID>{}, baseImpl->id);
+    if (!isLoaded()) {
+        renderData = std::make_unique<ImageSourceRenderData>(
+            bucket, std::vector<UnwrappedTileID>{}, std::vector<UnwrappedTileID>{}, baseImpl->id);
+        return;
+    }
+
+    renderData = std::make_unique<ImageSourceRenderData>(bucket, tileIds, cover, baseImpl->id);
 }
 
 std::unordered_map<std::string, std::vector<Feature>> RenderImageSource::queryRenderedFeatures(
@@ -159,11 +164,12 @@ std::unordered_map<std::string, std::vector<Feature>> RenderImageSource::queryRe
     const TransformState&,
     const std::unordered_map<std::string, const RenderLayer*>&,
     const RenderedQueryOptions&,
+    const GlobalStateMap*,
     const mat4&) const {
     return std::unordered_map<std::string, std::vector<Feature>>{};
 }
 
-std::vector<Feature> RenderImageSource::querySourceFeatures(const SourceQueryOptions&) const {
+std::vector<Feature> RenderImageSource::querySourceFeatures(const SourceQueryOptions&, const GlobalStateMap*) const {
     return {};
 }
 
@@ -222,6 +228,13 @@ void RenderImageSource::update(Immutable<style::Source::Impl> baseImpl_,
     imageBounds.extend(coords[3]);
     auto tileCover = util::tileCover(imageBounds, zoom);
     tileIds.clear();
+    // The cover is empty, for example, when the image lies wholly outside the
+    // latitudes a Web Mercator map can show (beyond about ±85.05°).
+    if (tileCover.empty()) {
+        enabled = false;
+        return;
+    }
+    cover = tileCover;
     tileIds.push_back(tileCover[0]);
 
     bool hasVisibleTile = false;
@@ -270,10 +283,15 @@ void RenderImageSource::update(Immutable<style::Source::Impl> baseImpl_,
                                ? SubdivisionGranularitySetting::globe().tile.getGranularityForZoomLevel(
                                      tileIds[0].canonical.z)
                                : 1;
-    if (bucket->vertices.empty() || geomCoords != meshCorners || cells != meshCells) {
+    // Rebuild the mesh only when the corners or the cells changed.
+    if (bucket->vertices.empty() || geomCoords != lastGeometry || cells != meshCells) {
+        // The bucket keeps its ID when only the corners move, so say that what it draws changed.
+        if (!bucket->vertices.empty()) {
+            bucket->markContentChanged();
+        }
         bucket->clear();
         buildImageMesh(*bucket, geomCoords, cells);
-        meshCorners = geomCoords;
+        lastGeometry = geomCoords;
         meshCells = cells;
     }
 }

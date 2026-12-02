@@ -44,7 +44,7 @@
 #import "MLNRendererFrontend.h"
 #import "MLNShape_Private.h"
 #import "MLNVectorTileSource_Private.h"
-#import "Mapbox.h"
+#import "MapLibre.h"
 
 #import "NSBundle+MLNAdditions.h"
 #import "NSDate+MLNAdditions.h"
@@ -80,6 +80,7 @@
 #import "MLNStyleLayerManager.h"
 #import "MLNStyleLayer_Private.h"
 #import "MLNStyle_Private.h"
+#import "MLNTerrain_Private.h"
 #import "MLNUserLocationAnnotationView.h"
 #import "MLNUserLocationAnnotationView_Private.h"
 #import "MLNUserLocation_Private.h"
@@ -2215,6 +2216,8 @@ public:
 
   if (pan.state == UIGestureRecognizerStateBegan) {
     self.userTrackingMode = MLNUserTrackingModeNone;
+    // With terrain, drag the ground being looked at, not a sea-level plane under it.
+    self.mbglMap.anchorCenterOnTerrain();
 
     [self notifyGestureDidBegin];
   } else if (pan.state == UIGestureRecognizerStateChanged) {
@@ -2287,6 +2290,8 @@ public:
   self.cameraChangeReasonBitmask |= MLNCameraChangeReasonGesturePinch;
 
   if (pinch.state == UIGestureRecognizerStateBegan) {
+    // With terrain, turn round the ground being looked at, not a sea-level point behind it.
+    self.mbglMap.anchorCenterOnTerrain();
     self.scale = powf(2, [self zoomLevel]);
     _appliedPinchScale = pinch.scale;
 
@@ -2405,6 +2410,10 @@ public:
     return;
   }
 
+  if (rotate.state == UIGestureRecognizerStateBegan) {
+    // With terrain, turn round the ground being looked at, not a sea-level point behind it.
+    self.mbglMap.anchorCenterOnTerrain();
+  }
   if (rotate.state == UIGestureRecognizerStateBegan || !self.isRotating) {
     self.angle = MLNRadiansFromDegrees(*self.mbglMap.getCameraOptions().bearing) * -1;
 
@@ -2690,6 +2699,8 @@ public:
   static CGFloat initialPitch;
 
   if (twoFingerDrag.state == UIGestureRecognizerStateBegan) {
+    // With terrain, turn round the ground being looked at, not a sea-level point behind it.
+    self.mbglMap.anchorCenterOnTerrain();
     CGPoint midPoint = [twoFingerDrag translationInView:twoFingerDrag.view];
     // In the following if and for the first execution middlePoint
     // will be equal to dragGestureMiddlePoint and the resulting
@@ -2753,8 +2764,11 @@ public:
 
   CGPoint centerPoint = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
   CGPoint endCameraPoint = CGPointMake(centerPoint.x - endPoint.x, centerPoint.y - endPoint.y);
-  CLLocationCoordinate2D panCoordinate = [self convertPoint:endCameraPoint
-                                       toCoordinateFromView:pan.view];
+  // A camera centre, so on the centre's own plane: the terrain pick would put it on the ground
+  // in front of it
+  CLLocationCoordinate2D panCoordinate =
+      MLNLocationCoordinate2DFromLatLng([self convertPoint:endCameraPoint
+                            toCenterAltitudeLatLngFromView:pan.view]);
 
   panCamera.centerCoordinate = panCoordinate;
 
@@ -3248,12 +3262,62 @@ static void *windowScreenContext = &windowScreenContext;
   return _mbglMap->getTileLodZoomShift();
 }
 
+- (void)setTerrainHazeColor:(nullable UIColor *)terrainHazeColor {
+  _mbglMap->setTerrainHaze((terrainHazeColor ?: UIColor.clearColor).mgl_color,
+                           _mbglMap->getTerrainHazeRange());
+}
+
+- (UIColor *)terrainHazeColor {
+  return [UIColor mgl_colorWithColor:_mbglMap->getTerrainHazeColor()];
+}
+
+- (void)setTerrainHazeRange:(CGFloat)terrainHazeRange {
+  _mbglMap->setTerrainHaze(_mbglMap->getTerrainHazeColor(), static_cast<float>(terrainHazeRange));
+}
+
+- (CGFloat)terrainHazeRange {
+  return _mbglMap->getTerrainHazeRange();
+}
+
+- (void)setTerrainLoadMode:(MLNTerrainLoadMode)terrainLoadMode {
+  _mbglMap->setTerrainLoadMode(MLNTerrainLoadModeToMBGL(terrainLoadMode));
+}
+
+- (MLNTerrainLoadMode)terrainLoadMode {
+  return MLNTerrainLoadModeFromMBGL(_mbglMap->getTerrainLoadMode());
+}
+
+- (void)setTerrainSkirtLength:(MLNTerrainSkirtLength)terrainSkirtLength {
+  _mbglMap->setTerrainSkirtLength(MLNTerrainSkirtLengthToMBGL(terrainSkirtLength));
+}
+
+- (MLNTerrainSkirtLength)terrainSkirtLength {
+  return MLNTerrainSkirtLengthFromMBGL(_mbglMap->getTerrainSkirtLength());
+}
+
 - (void)setFrustumOffset:(UIEdgeInsets)frustumOffset {
   _mbglMap->setFrustumOffset(MLNEdgeInsetsFromNSEdgeInsets(frustumOffset));
 }
 
 - (UIEdgeInsets)frustumOffset {
   return NSEdgeInsetsFromMLNEdgeInsets(_mbglMap->getFrustumOffset());
+}
+
+- (void)setCenterClampedToGround:(BOOL)centerClampedToGround {
+  _mbglMap->setCenterClampedToGround(centerClampedToGround);
+}
+
+- (BOOL)isCenterClampedToGround {
+  return _mbglMap->getCenterClampedToGround();
+}
+
+- (nullable NSNumber *)terrainElevationForCoordinate:(CLLocationCoordinate2D)coordinate {
+  if (!CLLocationCoordinate2DIsValid(coordinate)) {
+    return nil;
+  }
+  std::optional<double> elevation =
+      _mbglMap->getTerrainElevation(MLNLatLngFromLocationCoordinate2D(coordinate));
+  return elevation ? @(*elevation) : nil;
 }
 
 // MARK: - Accessibility -
@@ -3949,6 +4013,75 @@ static void *windowScreenContext = &windowScreenContext;
   [self setZoomLevel:zoomLevel animated:NO];
 }
 
+- (CLLocationDistance)centerAltitude {
+  return self.mbglMap.getCameraOptions().centerAltitude.value_or(0.0);
+}
+
+- (BOOL)setCenterAltitudeKeepingView:(CLLocationDistance)altitude {
+  MLNLogDebug(@"Setting centerAltitude keeping the view: %f", altitude);
+  // Set before the call, which reports the camera change; take it back if nothing moved, or it
+  // would show up in the reason of the next, unrelated change.
+  MLNCameraChangeReason previousReasons = self.cameraChangeReasonBitmask;
+  self.cameraChangeReasonBitmask |= MLNCameraChangeReasonProgrammatic;
+  BOOL moved = self.mbglMap.setCenterAltitudeKeepingView(altitude);
+  if (!moved) {
+    self.cameraChangeReasonBitmask = previousReasons;
+  }
+  return moved;
+}
+
+- (void)setCenterCoordinate:(CLLocationCoordinate2D)centerCoordinate
+             centerAltitude:(CLLocationDistance)centerAltitude
+          fromEyeCoordinate:(CLLocationCoordinate2D)eyeCoordinate
+                eyeAltitude:(CLLocationDistance)eyeAltitude {
+  MLNLogDebug(@"Setting centerCoordinate: %@ centerAltitude: %f fromEyeCoordinate: %@ "
+              @"eyeAltitude: %f",
+              MLNStringFromCLLocationCoordinate2D(centerCoordinate), centerAltitude,
+              MLNStringFromCLLocationCoordinate2D(eyeCoordinate), eyeAltitude);
+  if (!_mbglMap) {
+    return;
+  }
+  const mln::LatLng center = MLNLatLngFromLocationCoordinate2D(centerCoordinate);
+  const mln::LatLng eye = MLNLatLngFromLocationCoordinate2D(eyeCoordinate);
+  // The camera sits `cameraToCenter` points from the center along the line of sight, and a
+  // point is as many meters up as along the ground at the center's latitude. So measure the
+  // eye's offset from the center in points of the world at zoom level 0, and the zoom level is
+  // the one that scales that offset to `cameraToCenter`.
+  const mln::Point<double> centerPoint = mln::Projection::project(center, 1.0);
+  const mln::Point<double> eyePoint = mln::Projection::project(eye, 1.0);
+  const double worldSize = mln::Projection::worldSize(1.0);
+  double east = centerPoint.x - eyePoint.x;
+  if (east > worldSize / 2) {
+    east -= worldSize;
+  } else if (east < -worldSize / 2) {
+    east += worldSize;
+  }
+  const double north = eyePoint.y - centerPoint.y;
+  const double along = std::hypot(east, north);
+  const double up = (eyeAltitude - centerAltitude) /
+                    mln::Projection::getMetersPerPixelAtLatitude(center.latitude(), 0);
+  const double offset = std::hypot(along, up);
+  const double fieldOfView = mln::util::deg2rad(self.fieldOfView);
+  const double cameraToCenter = 0.5 * self.bounds.size.height / std::tan(fieldOfView / 2);
+  if (!(offset > 0) || !(cameraToCenter > 0) || !std::isfinite(offset)) {
+    return;
+  }
+
+  mln::CameraOptions cameraOptions;
+  cameraOptions.center = center;
+  cameraOptions.centerAltitude = centerAltitude;
+  cameraOptions.zoom = std::log2(cameraToCenter / offset);
+  cameraOptions.pitch = mln::util::rad2deg(std::atan2(along, up));
+  if (along > 0) {
+    cameraOptions.bearing = mln::util::rad2deg(std::atan2(east, north));
+  }
+
+  [self cancelTransitions];
+  self.userTrackingMode = MLNUserTrackingModeNone;
+  self.cameraChangeReasonBitmask |= MLNCameraChangeReasonProgrammatic;
+  self.mbglMap.jumpTo(cameraOptions);
+}
+
 - (void)setZoomLevel:(double)zoomLevel animated:(BOOL)animated {
   MLNLogDebug(@"Setting zoomLevel: %f animated: %@", zoomLevel, MLNStringFromBOOL(animated));
   if (zoomLevel == self.zoomLevel) return;
@@ -4011,6 +4144,15 @@ static void *windowScreenContext = &windowScreenContext;
 - (void)setMaximumPitch:(CGFloat)maximumPitch {
   MLNLogDebug(@"Setting maximumPitch: %f", maximumPitch);
   self.mbglMap.setBounds(mln::BoundOptions().withMaxPitch(maximumPitch));
+}
+
+- (CGFloat)fieldOfView {
+  return *self.mbglMap.getCameraOptions().fov;
+}
+
+- (void)setFieldOfView:(CGFloat)fieldOfView {
+  MLNLogDebug(@"Setting fieldOfView: %f", fieldOfView);
+  self.mbglMap.jumpTo(mln::CameraOptions().withFov(fieldOfView));
 }
 
 - (MLNCoordinateBounds)visibleCoordinateBounds {
@@ -4600,7 +4742,21 @@ static void *windowScreenContext = &windowScreenContext;
 /// Converts a point in the view’s coordinate system to a geographic coordinate.
 - (mln::LatLng)convertPoint:(CGPoint)point toLatLngFromView:(nullable UIView *)view {
   CGPoint convertedPoint = [self convertPoint:point fromView:view];
-  return self.mbglMap.latLngForPixel(mln::ScreenCoordinate(convertedPoint.x, convertedPoint.y))
+  // With 3D terrain, the pixel's view ray meets the draped surface before sea level, so the
+  // sea-level unprojection would land well past the spot under the finger. Inverse of
+  // convertLatLng:toPointToView:; sea level without terrain.
+  return self.mbglMap
+      .latLngForPixelOnTerrain(mln::ScreenCoordinate(convertedPoint.x, convertedPoint.y))
+      .wrapped();
+}
+
+/// Converts a point in the view’s coordinate system to the geographic coordinate on the plane the
+/// camera’s centre sits on, for code that turns a point into a camera centre. With 3D terrain,
+/// convertPoint:toLatLngFromView: answers on the surface in front of that plane instead.
+- (mln::LatLng)convertPoint:(CGPoint)point toCenterAltitudeLatLngFromView:(nullable UIView *)view {
+  CGPoint convertedPoint = [self convertPoint:point fromView:view];
+  return self.mbglMap
+      .latLngForPixelAtCenterAltitude(mln::ScreenCoordinate(convertedPoint.x, convertedPoint.y))
       .wrapped();
 }
 
@@ -4614,7 +4770,9 @@ static void *windowScreenContext = &windowScreenContext;
 
 /// Converts a geographic coordinate to a point in the view’s coordinate system.
 - (CGPoint)convertLatLng:(mln::LatLng)latLng toPointToView:(nullable UIView *)view {
-  mln::ScreenCoordinate pixel = self.mbglMap.pixelForLatLng(latLng);
+  // With 3D terrain, project onto the draped surface so annotation views, the user location
+  // view and callouts sit on the ground they mark instead of at sea level.
+  mln::ScreenCoordinate pixel = self.mbglMap.pixelForLatLngOnTerrain(latLng);
   return [self convertPoint:CGPointMake(pixel.x, pixel.y) toView:view];
 }
 
@@ -4641,7 +4799,7 @@ static void *windowScreenContext = &windowScreenContext;
   auto southeast = bounds.southeast();
 
   auto center = [self convertPoint:{CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)}
-                  toLatLngFromView:view];
+      toCenterAltitudeLatLngFromView:view];
 
   // Extend bounds to account for the antimeridian
   northwest.unwrapForShortestPath(center);
@@ -5690,7 +5848,10 @@ static void *windowScreenContext = &windowScreenContext;
 
   if (moveIntoView) {
     CGPoint center = CGPointMake(CGRectGetMidX(constrainedRect), CGRectGetMidY(constrainedRect));
-    CLLocationCoordinate2D centerCoord = [self convertPoint:center toCoordinateFromView:self];
+    // The new camera centre, on the centre's own plane (see cameraByPanningWithTranslation:)
+    CLLocationCoordinate2D centerCoord =
+        MLNLocationCoordinate2DFromLatLng([self convertPoint:center
+                              toCenterAltitudeLatLngFromView:self]);
     [self setCenterCoordinate:centerCoord
                     zoomLevel:self.zoomLevel
                     direction:self.direction
@@ -6230,6 +6391,10 @@ static void *windowScreenContext = &windowScreenContext;
   }
 }
 
+- (BOOL)isGestureInProgress {
+  return _mbglMap && _mbglMap->isGestureInProgress();
+}
+
 - (void)setShowsUserHeadingIndicator:(BOOL)showsUserHeadingIndicator {
   MLNLogDebug(@"Setting showsUserHeadingIndicator: %@",
               MLNStringFromBOOL(showsUserHeadingIndicator));
@@ -6255,6 +6420,35 @@ static void *windowScreenContext = &windowScreenContext;
   }
 }
 
+/// Whether this location sample will start the constant-zoom `flyTo` that
+/// `Transform::easeTo` uses when zoom does not change. Mirrors the early-outs
+/// in `-didUpdateLocationWithUserTrackingDuration:completionHandler:` and in
+/// `easeTo` itself. The opening fly and a target-coordinate fit change zoom,
+/// so they stay on the linear puck animation.
+- (BOOL)userLocationUpdateStartsConstantZoomFlyWithDuration:(NSTimeInterval)duration {
+  if (duration <= 0 || !_mbglMap) {
+    return NO;
+  }
+  CLLocation *location = self.userLocation.location;
+  if (!_showsUserLocation || !location || !CLLocationCoordinate2DIsValid(location.coordinate) ||
+      self.userTrackingMode == MLNUserTrackingModeNone ||
+      self.userTrackingState != MLNUserTrackingStateChanged) {
+    return NO;
+  }
+  if (self.userTrackingMode == MLNUserTrackingModeFollowWithCourse &&
+      CLLocationCoordinate2DIsValid(self.targetCoordinate)) {
+    return NO;
+  }
+  if (_mbglMap->isGestureInProgress()) {
+    return NO;
+  }
+  const std::optional<mln::LatLngBounds> bounds = _mbglMap->getBounds().bounds;
+  if (!bounds || *bounds != mln::LatLngBounds()) {
+    return NO;
+  }
+  return [self userLocationUpdateIsSignificant];
+}
+
 - (void)locationManager:(id<MLNLocationManager>)manager didUpdateLocations:(NSArray *)locations {
   [self locationManager:manager didUpdateLocations:locations animated:YES completionHandler:nil];
 }
@@ -6267,8 +6461,11 @@ static void *windowScreenContext = &windowScreenContext;
   CLLocation *newLocation = locations.lastObject;
   _distanceFromOldUserLocation = [newLocation distanceFromLocation:oldLocation];
 
-  if (!_showsUserLocation || !newLocation || !CLLocationCoordinate2DIsValid(newLocation.coordinate))
+  if (!_showsUserLocation || !newLocation ||
+      !CLLocationCoordinate2DIsValid(newLocation.coordinate)) {
+    _userLocationCameraFollowsConstantZoomFly = NO;
     return;
+  }
 
   if (!oldLocation || !CLLocationCoordinate2DIsValid(oldLocation.coordinate) ||
       [newLocation distanceFromLocation:oldLocation] || oldLocation.course != newLocation.course) {
@@ -6287,13 +6484,18 @@ static void *windowScreenContext = &windowScreenContext;
     userLocationDuration = MIN([newLocation.timestamp timeIntervalSinceDate:oldLocation.timestamp],
                                MLNUserLocationAnimationDuration);
   }
-  [self updateUserLocationAnnotationViewAnimatedWithDuration:userLocationDuration];
 
   NSTimeInterval cameraDuration = MLNUserLocationAnimationDuration;
   if (self.dynamicNavigationCameraAnimationDuration && oldLocation) {
     cameraDuration = MIN([newLocation.timestamp timeIntervalSinceDate:oldLocation.timestamp],
                          MLNUserLocationAnimationDuration);
   }
+  _userLocationCameraFollowsConstantZoomFly =
+      [self userLocationUpdateStartsConstantZoomFlyWithDuration:cameraDuration];
+  // Capture the media time that we're starting the animation, to allow a user
+  // to match the animation path.
+  _userLocationAnimationReferenceTime = CACurrentMediaTime();
+  [self updateUserLocationAnnotationViewAnimatedWithDuration:userLocationDuration];
   [self didUpdateLocationWithUserTrackingDuration:cameraDuration completionHandler:completion];
 
   if (self.userTrackingMode == MLNUserTrackingModeNone &&
@@ -6310,6 +6512,15 @@ static void *windowScreenContext = &windowScreenContext;
                                 completionHandler:completion];
 }
 
+- (BOOL)userLocationUpdateIsSignificant {
+  if (self.userTrackingMode == MLNUserTrackingModeFollowWithCourse) {
+    return YES;
+  }
+  const CGPoint annotation = self.userLocationAnnotationViewCenter;
+  const CGPoint location = [self convertCoordinate:self.userLocation.coordinate toPointToView:self];
+  return std::abs(location.x - annotation.x) >= 1.0 || std::abs(location.y - annotation.y) >= 1.0;
+}
+
 - (void)didUpdateLocationWithUserTrackingDuration:(NSTimeInterval)duration
                                 completionHandler:(nullable void (^)(void))completion {
   CLLocation *location = self.userLocation.location;
@@ -6324,11 +6535,7 @@ static void *windowScreenContext = &windowScreenContext;
 
   // If the user location annotation is already where it’s supposed to be,
   // don’t change the viewport.
-  CGPoint correctPoint = self.userLocationAnnotationViewCenter;
-  CGPoint currentPoint = [self convertCoordinate:self.userLocation.coordinate toPointToView:self];
-  if (std::abs(currentPoint.x - correctPoint.x) <= 1.0 &&
-      std::abs(currentPoint.y - correctPoint.y) <= 1.0 &&
-      self.userTrackingMode != MLNUserTrackingModeFollowWithCourse) {
+  if (![self userLocationUpdateIsSignificant]) {
     if (completion) {
       completion();
     }
@@ -6339,7 +6546,7 @@ static void *windowScreenContext = &windowScreenContext;
       CLLocationCoordinate2DIsValid(self.targetCoordinate)) {
     if (self.userTrackingState != MLNUserTrackingStateBegan) {
       // Keep both the user and the destination in view.
-      [self didUpdateLocationWithTargetAnimated:duration != 0 completionHandler:completion];
+      [self didUpdateLocationWithTargetDuration:duration completionHandler:completion];
     }
   } else if (self.userTrackingState == MLNUserTrackingStatePossible) {
     // The first location update is often a great distance away from the
@@ -6401,10 +6608,11 @@ static void *windowScreenContext = &windowScreenContext;
 
 /// Changes the viewport based on a location update in the presence of a target
 /// coordinate that must also be displayed on the map concurrently.
-- (void)didUpdateLocationWithTargetAnimated:(BOOL)animated
+- (void)didUpdateLocationWithTargetDuration:(NSTimeInterval)duration
                           completionHandler:(nullable void (^)(void))completion {
+  BOOL animated = duration > 0;
   BOOL firstUpdate = self.userTrackingState == MLNUserTrackingStatePossible;
-  void (^animationCompletion)(void);
+  void (^animationCompletion)(void) = nil;
   if (animated && firstUpdate) {
     self.userTrackingState = MLNUserTrackingStateBegan;
     __weak MLNMapView *weakSelf = self;
@@ -6436,7 +6644,7 @@ static void *windowScreenContext = &windowScreenContext;
                          count:sizeof(foci) / sizeof(foci[0])
                    edgePadding:inset
                      direction:self.directionByFollowingWithCourse
-                      duration:animated ? MLNUserLocationAnimationDuration : 0
+                      duration:duration
        animationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear]
              completionHandler:animationCompletion];
 }

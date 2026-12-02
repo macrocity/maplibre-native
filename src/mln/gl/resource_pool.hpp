@@ -49,7 +49,7 @@ public:
     // Allocate a texture with the given size, pixel format, and channel type
     // If the texture is already allocated in the pool, the existing texture ID will be returned
     TextureID alloc(const Size& size, gfx::TexturePixelType pixelFormat, gfx::TextureChannelDataType channelType) {
-        return alloc({size, pixelFormat, channelType});
+        return alloc({.size = size, .pixelFormat = pixelFormat, .channelType = channelType});
     }
 
     TextureID alloc(const Texture2DDesc& desc);
@@ -116,6 +116,16 @@ private:
     int64_t reuseCount = 0;   // total reused allocations
     int64_t releaseCount = 0; // total textures released
     int64_t freedCount = 0;   // total textures released and deallocated
+
+    // Shadow of the bytes this pool has added to RenderingStats::memTextures, used to
+    // diagnose accounting mismatches (see freeAllocatedGLMemory)
+    int64_t trackedStorage = 0;
+    // Report the first memTextures/trackedStorage divergence only once
+    bool statsDivergenceReported = false;
+
+    // The pool is the sole writer of RenderingStats::memTextures on this backend, so it
+    // must always equal trackedStorage; log the first moment that stops being true.
+    void checkStatsConsistency(const char* where);
 };
 
 } // namespace gl

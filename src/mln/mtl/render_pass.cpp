@@ -80,6 +80,8 @@ void RenderPass::resetState() {
         fragmentBinds[i].reset();
         fragmentTextureBindings[i].reset();
         fragmentSamplerStates[i].reset();
+        vertexTextureBindings[i].reset();
+        vertexSamplerStates[i].reset();
     }
 
     // A custom layer can leave the encoder in any rasterization state.
@@ -87,6 +89,7 @@ void RenderPass::resetState() {
     currentCullMode.reset();
     currentWinding.reset();
     currentScissorRect = {.x = 0, .y = 0, .width = 0, .height = 0};
+    currentDepthRange.reset();
 }
 
 namespace {
@@ -203,6 +206,26 @@ void RenderPass::setFragmentSamplerState(const MTLSamplerStatePtr& state, int32_
     }
 }
 
+void RenderPass::setVertexTexture(const MTLTexturePtr& texture, int32_t location) {
+    assert(0 <= location && location < maxBinds);
+    if (0 <= location && location < maxBinds) {
+        if (vertexTextureBindings[location] != texture) {
+            vertexTextureBindings[location] = texture;
+            encoder->setVertexTexture(texture.get(), location);
+        }
+    }
+}
+
+void RenderPass::setVertexSamplerState(const MTLSamplerStatePtr& state, int32_t location) {
+    assert(0 <= location && location < maxBinds);
+    if (0 <= location && location < maxBinds) {
+        if (vertexSamplerStates[location] != state) {
+            vertexSamplerStates[location] = state;
+            encoder->setVertexSamplerState(state.get(), location);
+        }
+    }
+}
+
 /// Set the render pipeline state
 void RenderPass::setRenderPipelineState(const MTLRenderPipelineStatePtr& pipelineState) {
     if (pipelineState != currentPipelineState) {
@@ -236,6 +259,18 @@ void RenderPass::setScissorRect(MTL::ScissorRect rect) {
         }
         encoder->setScissorRect(rect);
         currentScissorRect = rect;
+    }
+}
+
+void RenderPass::setDepthRange(const Range<float>& range) {
+    if (range != currentDepthRange) {
+        encoder->setViewport({.originX = 0.0,
+                              .originY = 0.0,
+                              .width = static_cast<double>(width),
+                              .height = static_cast<double>(height),
+                              .znear = range.min,
+                              .zfar = range.max});
+        currentDepthRange = range;
     }
 }
 

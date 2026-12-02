@@ -10,11 +10,13 @@
 #include <mln/renderer/paint_property_binder.hpp>
 #include <mln/style/layers/symbol_layer_properties.hpp>
 #include <mln/text/glyph_range.hpp>
+#include <mln/util/mat4.hpp>
 
 #include <memory>
 #include <vector>
 
 namespace mln {
+class RenderTerrain;
 
 namespace style {
 
@@ -107,9 +109,13 @@ public:
                              )
         : layoutSize(expression_.evaluate(tileZoom + 1)),
           expression(expression_) {
-        const Range<float> zoomLevels = expression_.getCoveringStops(tileZoom, tileZoom + 1);
-        coveringRanges = std::make_tuple(
-            zoomLevels, Range<float>{expression_.evaluate(zoomLevels.min), expression_.evaluate(zoomLevels.max)});
+        // A feature-constant expression without a zoom dependency (e.g. one
+        // that only depends on the global state) has no zoom curve.
+        if (!expression_.isZoomConstant()) {
+            const Range<float> zoomLevels = expression_.getCoveringStops(tileZoom, tileZoom + 1);
+            coveringRanges = std::make_tuple(
+                zoomLevels, Range<float>{expression_.evaluate(zoomLevels.min), expression_.evaluate(zoomLevels.max)});
+        }
     }
 
     Range<float> getVertexSizeData(const GeometryTileFeature&) noexcept override { return {0.0f, 0.0f}; };
@@ -234,6 +240,9 @@ public:
     std::vector<float> tileDistances;
     std::vector<float> glyphOffsets;
     bool hidden;
+    // Set while a label that does not pitch with the map is left out because it would fold
+    // over itself on the screen (see `reprojectLineLabels`).
+    bool foldedInLabelPlane = false;
     size_t startIndex;
     // The crossTileID is only filled/used on the foreground for variable text anchors
     uint32_t crossTileID = 0u;
@@ -274,13 +283,16 @@ public:
     void upload(gfx::UploadPass&) override;
     bool hasData() const override;
     void update(const FeatureStates&, const GeometryTileLayer&, const std::string&, const ImagePositions&) override;
-    std::pair<uint32_t, bool> registerAtCrossTileIndex(CrossTileSymbolLayerIndex&, const RenderTile&) override;
+    std::pair<uint32_t, bool> registerAtCrossTileIndex(CrossTileSymbolLayerIndex&,
+                                                       const RenderTile&,
+                                                       const SymbolElevationFn* getElevation) override;
     void place(Placement&, const BucketPlacementData&, std::set<uint32_t>&) override;
     void updateVertices(const Placement&,
                         bool updateOpacities,
                         const TransformState&,
                         const BucketPlacementData&,
-                        std::set<uint32_t>&) override;
+                        std::set<uint32_t>&,
+                        const RenderTerrain* terrain = nullptr) override;
     bool hasTextData() const;
     bool hasIconData() const;
     bool hasSdfIconData() const;
@@ -312,30 +324,32 @@ public:
                                   uint16_t(symbol.isSDF);
         const uint16_t aSizeMax = std::min(MAX_PACKED_SIZE, static_cast<uint16_t>(sizeData.max * SIZE_PACK_FACTOR));
 
-        return {{static_cast<int16_t>(labelAnchor.point.x),
-                 static_cast<int16_t>(labelAnchor.point.y),
-                 static_cast<int16_t>(symbol.minFontScale.x * 256),
-                 static_cast<int16_t>(symbol.minFontScale.y * 256)},
+        return {.a1 = {static_cast<int16_t>(labelAnchor.point.x),
+                       static_cast<int16_t>(labelAnchor.point.y),
+                       static_cast<int16_t>(symbol.minFontScale.x * 256),
+                       static_cast<int16_t>(symbol.minFontScale.y * 256)},
 
-                {static_cast<int16_t>(std::round(symbol.tl.x * 32)),
-                 static_cast<int16_t>(std::round((symbol.tl.y + symbol.glyphOffset.y) * 32)),
-                 static_cast<int16_t>(std::round(symbol.tr.x * 32)),
-                 static_cast<int16_t>(std::round((symbol.tr.y + symbol.glyphOffset.y) * 32))},
+                .a2 = {static_cast<int16_t>(std::round(symbol.tl.x * 32)),
+                       static_cast<int16_t>(std::round((symbol.tl.y + symbol.glyphOffset.y) * 32)),
+                       static_cast<int16_t>(std::round(symbol.tr.x * 32)),
+                       static_cast<int16_t>(std::round((symbol.tr.y + symbol.glyphOffset.y) * 32))},
 
-                {static_cast<int16_t>(std::round(symbol.bl.x * 32)),
-                 static_cast<int16_t>(std::round((symbol.bl.y + symbol.glyphOffset.y) * 32)),
-                 static_cast<int16_t>(std::round(symbol.br.x * 32)),
-                 static_cast<int16_t>(std::round((symbol.br.y + symbol.glyphOffset.y) * 32))},
+                .a3 = {static_cast<int16_t>(std::round(symbol.bl.x * 32)),
+                       static_cast<int16_t>(std::round((symbol.bl.y + symbol.glyphOffset.y) * 32)),
+                       static_cast<int16_t>(std::round(symbol.br.x * 32)),
+                       static_cast<int16_t>(std::round((symbol.br.y + symbol.glyphOffset.y) * 32))},
 
-                {symbol.tex.x, symbol.tex.y, symbol.tex.w, symbol.tex.h},
+                .a4 = {symbol.tex.x, symbol.tex.y, symbol.tex.w, symbol.tex.h},
 
-                {static_cast<int16_t>(symbol.pixelOffsetTL.x * 16),
-                 static_cast<int16_t>(symbol.pixelOffsetTL.y * 16),
-                 static_cast<int16_t>(symbol.pixelOffsetBR.x * 16),
-                 static_cast<int16_t>(symbol.pixelOffsetBR.y * 16)},
+                .a5 = {static_cast<int16_t>(symbol.pixelOffsetTL.x * 16),
+                       static_cast<int16_t>(symbol.pixelOffsetTL.y * 16),
+                       static_cast<int16_t>(symbol.pixelOffsetBR.x * 16),
+                       static_cast<int16_t>(symbol.pixelOffsetBR.y * 16)},
 
-                { aSizeMin,
-                  aSizeMax }};
+                .a6 = {
+                    aSizeMin,
+                    aSizeMax
+                }};
     }
 #else
     static SymbolLayoutAttributes layoutAttributes(Point<float> labelAnchor,
@@ -402,6 +416,11 @@ public:
     std::map<std::string, PaintProperties> paintProperties;
 
     std::unique_ptr<SymbolSizeBinder> textSizeBinder;
+
+    // The tile matrix the line labels were last laid out with, and for how many updates in a
+    // row it has stayed the same: the camera is at rest (see `lineLabelCameraAtRest`).
+    std::optional<mat4> lineLabelMatrix;
+    uint8_t lineLabelUpdatesAtRest = 0;
 
     using AttributeVector = gfx::VertexVector<SymbolLayoutAttributes>;
     using DynamicAttributeVector = gfx::VertexVector<SymbolDynamicLayoutAttributes>;
@@ -525,13 +544,13 @@ public:
     static CollisionBoxLayoutVertexAttributes collisionLayoutVertex(Point<float> a,
                                                                     Point<float> anchor,
                                                                     Point<float> o) {
-        return {{{static_cast<int16_t>(a.x), static_cast<int16_t>(a.y)}},
-                {{static_cast<int16_t>(anchor.x), static_cast<int16_t>(anchor.y)}},
-                {{static_cast<int16_t>(::round(o.x)), static_cast<int16_t>(::round(o.y))}}};
+        return {.a1 = {{static_cast<int16_t>(a.x), static_cast<int16_t>(a.y)}},
+                .a2 = {{static_cast<int16_t>(anchor.x), static_cast<int16_t>(anchor.y)}},
+                .a3 = {{static_cast<int16_t>(::round(o.x)), static_cast<int16_t>(::round(o.y))}}};
     }
 
     static CollisionBoxDynamicVertexAttributes collisionDynamicVertex(bool placed, bool notUsed, Point<float> shift) {
-        return {{{static_cast<uint16_t>(placed), static_cast<uint16_t>(notUsed)}}, {{shift.x, shift.y}}};
+        return {.a1 = {{static_cast<uint16_t>(placed), static_cast<uint16_t>(notUsed)}}, .a2 = {{shift.x, shift.y}}};
     }
 
     const float tilePixelRatio;

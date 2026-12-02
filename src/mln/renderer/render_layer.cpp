@@ -2,7 +2,11 @@
 #include <mln/map/tile_projector.hpp>
 #include <mln/map/transform_state.hpp>
 
+#include <algorithm>
+#include <cmath>
+
 #include <mln/gfx/context.hpp>
+#include <mln/renderer/bucket.hpp>
 #include <mln/renderer/layer_group.hpp>
 #include <mln/renderer/paint_parameters.hpp>
 #include <mln/renderer/render_source.hpp>
@@ -34,7 +38,12 @@ const std::string& RenderLayer::getId() const {
 
 void RenderLayer::transition(const TransitionParameters& parameters, Immutable<style::Layer::Impl> newImpl) {
     baseImpl = std::move(newImpl);
+    ++styleRevision;
     transition(parameters);
+}
+
+bool RenderLayer::settlesCrossfade(bool terrainEnabled) const {
+    return terrainEnabled && !is3D();
 }
 
 bool RenderLayer::needsPlacement() const {
@@ -58,10 +67,59 @@ bool RenderLayer::needsRendering() const {
     return passes != RenderPass::None && baseImpl->visibility != style::VisibilityType::None;
 }
 
+bool tileZoomReachesLayerMinZoom(uint8_t tileOverscaledZoom, float layerMinZoom) {
+    if (!(layerMinZoom > 0.0f)) return true;
+    return static_cast<float>(tileOverscaledZoom) >= std::floor(layerMinZoom);
+}
+
+void RenderLayer::dropTilesBelowMinZoom(const LayerPrepareParameters& params) {
+    if (!params.terrain || !renderTiles) return;
+    const float minZoom = baseImpl->minZoom;
+    if (!(minZoom > 0.0f)) return;
+    const auto fits = [minZoom](const RenderTile& tile) {
+        return tileZoomReachesLayerMinZoom(tile.getOverscaledTileID().overscaledZ, minZoom);
+    };
+    if (std::all_of(renderTiles->begin(), renderTiles->end(), [&](const RenderTile& tile) { return fits(tile); })) {
+        return;
+    }
+    auto kept = std::make_shared<std::vector<std::reference_wrapper<const RenderTile>>>();
+    kept->reserve(renderTiles->size());
+    for (const RenderTile& tile : *renderTiles) {
+        if (fits(tile)) kept->emplace_back(tile);
+    }
+    renderTiles = std::move(kept);
+}
+
+void RenderLayer::updateEmptyTileIDs(const LayerPrepareParameters& params) {
+    if (!layerGroup || layerGroup->getType() != LayerGroupBase::Type::TileLayerGroup ||
+        !layerGroup->shouldRenderToTerrain()) {
+        return;
+    }
+    auto& tileGroup = static_cast<TileLayerGroup&>(*layerGroup);
+    std::vector<UnwrappedTileID> emptyTileIDs;
+    if (params.terrain && renderTiles) {
+        for (const RenderTile& tile : *renderTiles) {
+            // Only a tile whose data has none for the layer: one whose drawables are merely not
+            // built yet (the tile build budget) must not clear the drape.
+            const Bucket* bucket = tile.getBucket(*baseImpl);
+            if (!bucket || !bucket->hasData()) {
+                emptyTileIDs.push_back(tile.getOverscaledTileID().toUnwrapped());
+            }
+        }
+    }
+    if (params.terrain && params.source) {
+        const auto& leftOut = params.source->getEmptyTileIDs();
+        emptyTileIDs.insert(emptyTileIDs.end(), leftOut.begin(), leftOut.end());
+    }
+    if (!emptyTileIDs.empty() || !tileGroup.getEmptyTileIDs().empty()) {
+        tileGroup.setEmptyTileIDs(std::move(emptyTileIDs));
+    }
+}
+
 bool RenderLayer::supportsZoom(float zoom) const {
     // TODO: shall we use rounding or epsilon comparisons?
-    // A minimum of 0 is "no minimum": the globe zooms below 0 toward the poles.
-    return baseImpl->minZoom <= std::max(zoom, 0.0f) && baseImpl->maxZoom >= zoom;
+    // A minimum of 0 is "no minimum": the globe zooms below 0 toward the poles. The maximum is exclusive.
+    return baseImpl->minZoom <= std::max(zoom, 0.0f) && zoom < baseImpl->maxZoom;
 }
 
 void RenderLayer::prepare(const LayerPrepareParameters& params) {
@@ -75,6 +133,7 @@ void RenderLayer::prepare(const LayerPrepareParameters& params) {
     addRenderPassesFromTiles();
 
     updateRenderTileIDs();
+    updateEmptyTileIDs(params);
 }
 
 std::optional<Color> RenderLayer::getSolidBackground() const {
@@ -256,7 +315,9 @@ void RenderLayer::activateLayerGroup(const LayerGroupBasePtr& layerGroup_,
     }
 }
 
-bool RenderLayer::applyColorRamp(const style::ColorRampPropertyValue& colorValue, PremultipliedImage& image) {
+bool RenderLayer::applyColorRamp(const style::ColorRampPropertyValue& colorValue,
+                                 PremultipliedImage& image,
+                                 const GlobalStateMap* globalState) {
     if (colorValue.isUndefined()) {
         return false;
     }
@@ -264,7 +325,7 @@ bool RenderLayer::applyColorRamp(const style::ColorRampPropertyValue& colorValue
     const auto length = image.bytes();
 
     for (uint32_t i = 0; i < length; i += 4) {
-        const auto color = colorValue.evaluate(static_cast<double>(i) / length);
+        const auto color = colorValue.evaluate(static_cast<double>(i) / length, globalState);
         image.data[i + 0] = static_cast<uint8_t>(std::floor(color.r * 255.f));
         image.data[i + 1] = static_cast<uint8_t>(std::floor(color.g * 255.f));
         image.data[i + 2] = static_cast<uint8_t>(std::floor(color.b * 255.f));

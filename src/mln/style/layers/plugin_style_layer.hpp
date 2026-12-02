@@ -15,10 +15,9 @@ public:
     PluginStyleLayer(const std::string& id, const std::string& source, plugin::RegisteredLayerPtr);
     ~PluginStyleLayer() final;
 
-    using Layer::setProperty;
     std::optional<conversion::Error> setProperty(const std::string&,
                                                  const conversion::Convertible&,
-                                                 PropertyScope) final;
+                                                 std::optional<PropertyScope> scope = std::nullopt) final;
     Value serialize() const final;
     StyleProperty getProperty(const std::string&) const final;
 
@@ -66,6 +65,8 @@ public:
 
     expression::Dependency getDependencies() const noexcept override { return baseImpl->getDependencies(); }
 
+    mln_plugin_layer_evaluation_v1 rendering{sizeof(mln_plugin_layer_evaluation_v1), 0xffffffffu, {}, 0};
+    CrossfadeParameters crossfade{1, 1, 1};
     PluginPropertyMap evaluatedPaintProperties;
 };
 

@@ -67,13 +67,18 @@ struct FragmentStage {
 
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]],
                                 device const uint32_t& uboIndex [[buffer(idGlobalUBOIndex)]],
+                                device const GlobalPaintParamsUBO& paintParams [[buffer(idGlobalPaintParamsUBO)]],
                                 device const RasterDrawableUBO* drawableVector [[buffer(idRasterDrawableUBO)]],
                                 device const ProjectionUBO* projectionVector [[buffer(idProjectionUBO)]],
                                 device const RasterEvaluatedPropsUBO& props [[buffer(idRasterEvaluatedPropsUBO)]]) {
 
     device const RasterDrawableUBO& drawable = drawableVector[uboIndex];
 
-    const float4 position = projectTile(float2(vertx.pos), float2(vertx.pos), projectionVector[uboIndex]);
+    // Drawn into a terrain drape target, the drawable matrix is the tile-local drape matrix (apply_drape_transform);
+    // otherwise the tile is projected by the projection (Mercator or globe).
+    const float4 position = paintParams.drape_tile.w != 0.0
+                                ? apply_drape_transform(drawable.matrix * float4(float2(vertx.pos), 0, 1), drawable.matrix, paintParams.drape_tile)
+                                : projectTile(float2(vertx.pos), float2(vertx.pos), projectionVector[uboIndex]);
 
     // We are using Int16 for texture position coordinates to give us enough precision for
     // fractional coordinates. We use 8192 to scale the texture coordinates in the buffer

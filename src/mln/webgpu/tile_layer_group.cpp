@@ -19,8 +19,11 @@
 namespace mln {
 namespace webgpu {
 
-TileLayerGroup::TileLayerGroup(int32_t layerIndex_, std::size_t initialCapacity, std::string name_)
-    : mln::TileLayerGroup(layerIndex_, initialCapacity, std::move(name_)) {}
+TileLayerGroup::TileLayerGroup(int32_t layerIndex_,
+                               std::size_t initialCapacity,
+                               std::string name_,
+                               bool renderToTerrain_)
+    : mln::TileLayerGroup(layerIndex_, initialCapacity, std::move(name_), renderToTerrain_) {}
 
 void TileLayerGroup::upload(gfx::UploadPass& uploadPass) {
     if (!enabled || !getDrawableCount()) {
@@ -124,9 +127,10 @@ void TileLayerGroup::render(RenderOrchestrator&, PaintParameters& parameters) {
         }
 
         if (features3d) {
-            const auto depth = (drawable.getEnableDepth() && depthMode3d) ? *depthMode3d : gfx::DepthMode::disabled();
+            auto depth = (drawable.getEnableDepth() && depthMode3d) ? *depthMode3d : gfx::DepthMode::disabled();
             const auto stencil = (drawable.getEnableStencil() && stencilMode3d) ? *stencilMode3d
                                                                                 : gfx::StencilMode::disabled();
+            if (drawable.getEnableDepth() && drawable.getDepthMaskFor3D()) depth.mask = *drawable.getDepthMaskFor3D();
             drawableWebGPU.setDepthModeFor3D(depth);
             drawableWebGPU.setStencilModeFor3D(stencil);
         }

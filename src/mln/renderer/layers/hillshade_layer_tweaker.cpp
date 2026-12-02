@@ -46,7 +46,7 @@ IlluminationProperties getIlluminationProperties(const HillshadePaintProperties:
 
     // Pad shorter arrays by repeating the last element
     auto padArray = [maxLength](auto& arr) {
-        if (arr.empty()) arr.push_back(typename std::decay<decltype(arr)>::type::value_type{});
+        if (arr.empty()) arr.push_back(typename std::decay_t<decltype(arr)>::value_type{});
         while (arr.size() < maxLength) {
             arr.push_back(arr.back());
         }
@@ -173,8 +173,14 @@ void HillshadeLayerTweaker::execute(LayerGroupBase& layerGroup, const PaintParam
 
         const UnwrappedTileID tileID = drawable.getTileID()->toUnwrapped();
 
-        const auto projection = getProjectionData(
-            tileID, parameters, {0.f, 0.f}, TranslateAnchorType::Viewport, false, false, drawable, true);
+        const auto projection = getProjectionData(tileID,
+                                                  parameters,
+                                                  {0.f, 0.f},
+                                                  TranslateAnchorType::Viewport,
+                                                  false,
+                                                  false,
+                                                  drawable,
+                                                  !parameters.state.isChanging());
         const auto& matrix = projection.fallbackMatrix;
 #if MLN_UBO_CONSOLIDATION
         projectionUBOVector[i] = toProjectionUBO(projection);

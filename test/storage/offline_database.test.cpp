@@ -7,6 +7,7 @@
 #include <mln/storage/response.hpp>
 #include <mln/util/io.hpp>
 #include <mln/util/string.hpp>
+#include <mln/util/scoped.hpp>
 
 #include <mln/storage/sqlite3.hpp>
 #include <mln/util/variant.hpp>
@@ -1306,7 +1307,7 @@ TEST(OfflineDatabase, HasRegionResource) {
 
     EXPECT_TRUE(bool(db.hasRegionResource(Resource::style("http://example.com/1"))));
     EXPECT_TRUE(bool(db.hasRegionResource(Resource::style("http://example.com/20"))));
-    EXPECT_EQ(1024, *(db.hasRegionResource(Resource::style("http://example.com/20"))));
+    EXPECT_EQ(1024u, db.hasRegionResource(Resource::style("http://example.com/20"))->size);
 
     EXPECT_EQ(0u, log.uncheckedCount());
 }
@@ -1330,13 +1331,29 @@ TEST(OfflineDatabase, HasRegionResourceTile) {
     EXPECT_FALSE(bool(db.hasRegionResource(resource)));
     db.putRegionResource(region->getID(), resource, response);
     EXPECT_TRUE(bool(db.hasRegionResource(resource)));
-    EXPECT_EQ(5, *(db.hasRegionResource(resource)));
+    EXPECT_EQ(5u, db.hasRegionResource(resource)->size);
+    EXPECT_TRUE(db.hasRegionResource(resource)->isUsable());
+
+    response.mustRevalidate = true;
+    response.expires = Timestamp(Seconds(0));
+    db.putRegionResource(region->getID(), resource, response);
+    auto expired = db.hasRegionResource(resource);
+    ASSERT_TRUE(expired);
+    EXPECT_TRUE(expired->mustRevalidate);
+    ASSERT_TRUE(expired->expires);
+    EXPECT_TRUE(*expired->expires == Timestamp(Seconds(0)));
+    EXPECT_FALSE(expired->isUsable());
+
+    response.mustRevalidate = false;
+    response.expires = std::nullopt;
+    db.putRegionResource(region->getID(), resource, response);
+    EXPECT_TRUE(db.hasRegionResource(resource)->isUsable());
 
     auto anotherRegion = db.createRegion(definition, OfflineRegionMetadata());
     ASSERT_TRUE(anotherRegion);
     EXPECT_LT(region->getID(), anotherRegion->getID());
     EXPECT_TRUE(bool(db.hasRegionResource(resource)));
-    EXPECT_EQ(5, *(db.hasRegionResource(resource)));
+    EXPECT_EQ(5u, db.hasRegionResource(resource)->size);
 
     EXPECT_EQ(0u, log.uncheckedCount());
 }
@@ -2042,6 +2059,27 @@ TEST(OfflineDatabase, ResetDatabase) {
         log.count({EventSeverity::Warning, Event::Database, -1, "Removing existing incompatible offline database"}));
     EXPECT_EQ(0u, log.uncheckedCount());
 }
+
+#ifndef WIN32 // Windows filenames cannot contain a colon.
+TEST(OfflineDatabase, ResetInMemoryDatabase) {
+    for (const auto* path :
+         {":memory:", "file::memory:", "file::memory:?cache=shared", "file:reset-test?mode=memory"}) {
+        SCOPED_TRACE(path);
+        FixtureLog log;
+        const Scoped cleanup([path] { util::deleteFile(path); });
+        util::write_file(path, "unrelated file");
+
+        OfflineDatabase db(path, fixture::tileServerOptions);
+        EXPECT_FALSE(db.resetDatabase());
+        EXPECT_EQ("unrelated file", util::read_file(path));
+        EXPECT_EQ(
+            1u,
+            log.count(
+                {EventSeverity::Warning, Event::Database, -1, "Removing existing incompatible offline database"}));
+        EXPECT_EQ(0u, log.uncheckedCount());
+    }
+}
+#endif
 
 TEST(OfflineDatabase, PutResourceReadOnlyMode) {
     FixtureLog log;

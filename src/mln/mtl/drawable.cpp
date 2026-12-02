@@ -251,13 +251,12 @@ void Drawable::draw(PaintParameters& parameters) const {
                 impl->depthStencilState.reset();
             }
         }
+        const auto depthMode = getEnableDepth() ? parameters.depthModeForSublayer(getSubLayerIndex(), getDepthType())
+                                                : gfx::DepthMode::disabled();
         if (!impl->depthStencilState) {
             if (enableStencil && !newStencilMode) {
                 newStencilMode = parameters.stencilModeForClipping(tileID->toUnwrapped());
             }
-            const auto depthMode = getEnableDepth()
-                                       ? parameters.depthModeForSublayer(getSubLayerIndex(), getDepthType())
-                                       : gfx::DepthMode::disabled();
             const auto stencilMode = enableStencil ? parameters.stencilModeForClipping(tileID->toUnwrapped())
                                                    : gfx::StencilMode::disabled();
             impl->depthStencilState = context.makeDepthStencilState(depthMode, stencilMode, renderable);
@@ -266,20 +265,24 @@ void Drawable::draw(PaintParameters& parameters) const {
         }
         renderPass.setDepthStencilState(impl->depthStencilState);
         renderPass.setStencilReference(impl->previousStencilMode.ref);
-    } else if (!enableStencil && !tileID) {
-        // A 3D drawable outside a tile layer group has no group to set its depth test: it takes
-        // the one of the 3D buildings, with its own depth mask, whatever 2D layer order it stands at. A 3D drawable of
-        // a tile (the buildings themselves) keeps the state its tile layer group set: overriding it with the
-        // drawable's own mask, read-only by default, stopped the opaque buildings writing depth, and nothing behind a
-        // building was hidden by it any more (macrocity/app#801).
-        if (!impl->depthStencilState) {
-            const auto depthMode = getEnableDepth()
-                                       ? gfx::DepthMode{.func = gfx::DepthFunctionType::LessEqual, .mask = getDepthType()}
-                                       : gfx::DepthMode::disabled();
-            impl->depthStencilState = context.makeDepthStencilState(
-                depthMode, gfx::StencilMode::disabled(), renderable);
+        renderPass.setDepthRange(depthMode.range);
+    } else {
+        if (!enableStencil && !tileID) {
+            // A 3D drawable outside a tile layer group has no group to set its depth test: it takes
+            // the one of the 3D buildings, with its own depth mask, whatever 2D layer order it stands at. A 3D drawable
+            // of a tile (the buildings themselves) keeps the state its tile layer group set: overriding it with the
+            // drawable's own mask, read-only by default, stopped the opaque buildings writing depth, and nothing behind
+            // a building was hidden by it any more (macrocity/app#801).
+            if (!impl->depthStencilState) {
+                const auto depthMode = getEnableDepth() ? gfx::DepthMode{.func = gfx::DepthFunctionType::LessEqual,
+                                                                         .mask = getDepthType()}
+                                                        : gfx::DepthMode::disabled();
+                impl->depthStencilState = context.makeDepthStencilState(
+                    depthMode, gfx::StencilMode::disabled(), renderable);
+            }
+            renderPass.setDepthStencilState(impl->depthStencilState);
         }
-        renderPass.setDepthStencilState(impl->depthStencilState);
+        renderPass.setDepthRange(parameters.depthModeFor3D().range);
     }
 
     for (const auto& seg_ : impl->segments) {
@@ -336,6 +339,7 @@ void Drawable::draw(PaintParameters& parameters) const {
             }
 
             context.renderingStats().numDrawCalls++;
+            context.renderingStats().totalDrawCalls++;
         }
     }
 
@@ -417,7 +421,8 @@ void Drawable::bindAttributes(RenderPass& renderPass) const {
                                                                                    : nullptr);
         if (buffer && buffer->get()) {
             assert(binding->vertexStride * impl->vertexCount <= getBufferSize(binding->vertexBufferResource));
-            renderPass.bindVertex(buffer->get(), /*offset=*/0, binding->bufferIndex);
+            const auto offset = static_cast<std::size_t>(binding->vertexOffset) * binding->vertexStride;
+            renderPass.bindVertex(buffer->get(), offset, binding->bufferIndex);
         }
     }
 }
@@ -427,29 +432,41 @@ void Drawable::bindInstanceAttributes(RenderPass& renderPass) const {
         if (binding.has_value()) {
             const auto* buffer = static_cast<const mtl::VertexBufferResource*>(binding->vertexBufferResource);
             if (buffer && buffer->get()) {
-                renderPass.bindVertex(buffer->get(), /*offset=*/0, binding->bufferIndex);
+                const auto offset = static_cast<std::size_t>(binding->vertexOffset) * binding->vertexStride;
+                renderPass.bindVertex(buffer->get(), offset, binding->bufferIndex);
             }
         }
     }
 }
 
 void Drawable::bindTextures(RenderPass& renderPass) const {
-    for (size_t id = 0; id < textures.size(); id++) {
-        if (const auto& texture = textures[id]) {
-            if (const auto& location = shader->getSamplerLocation(id)) {
-                static_cast<mtl::Texture2D&>(*texture).bind(renderPass, static_cast<int32_t>(*location));
-            }
+    for (size_t id = 0; id < shaders::maxTextureCountPerShader; id++) {
+        const auto location = shader->getSamplerLocation(id);
+        if (!location) {
+            continue;
         }
+        // A sampler the shader declares but this drawable leaves empty, such as the terrain DEM and
+        // depth samplers with terrain off, gets the context's dummy, as Vulkan and WebGPU do: Metal's
+        // API validation aborts on a missing binding. The shader doesn't sample it.
+        const auto& texture = id < textures.size() && textures[id]
+                                  ? textures[id]
+                                  : renderPass.getCommandEncoder().getContext().getDummyTexture();
+        static_cast<mtl::Texture2D&>(*texture).bind(renderPass, static_cast<int32_t>(*location));
     }
 }
 
 void Drawable::unbindTextures(RenderPass& renderPass) const noexcept {
-    for (size_t id = 0; id < textures.size(); id++) {
-        if (const auto& texture = textures[id]) {
-            if (const auto& location = shader->getSamplerLocation(id)) {
-                static_cast<mtl::Texture2D&>(*texture).unbind(renderPass, static_cast<int32_t>(*location));
-            }
+    // Mirrors bindTextures slot for slot, the dummy included, so every binding it counted is
+    // released (RenderingStats::numTextureBindings); bindTextures has already created the dummy
+    for (size_t id = 0; id < shaders::maxTextureCountPerShader; id++) {
+        const auto location = shader->getSamplerLocation(id);
+        if (!location) {
+            continue;
         }
+        const auto& texture = id < textures.size() && textures[id]
+                                  ? textures[id]
+                                  : renderPass.getCommandEncoder().getContext().getDummyTexture();
+        static_cast<mtl::Texture2D&>(*texture).unbind(renderPass, static_cast<int32_t>(*location));
     }
 }
 

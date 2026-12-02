@@ -2,6 +2,7 @@
 
 #include <mln/gfx/render_pass.hpp>
 #include <mln/mtl/mtl_fwd.hpp>
+#include <mln/util/range.hpp>
 
 #include <Foundation/NSSharedPtr.hpp>
 #include <Metal/MTLCommandEncoder.hpp>
@@ -42,6 +43,12 @@ public:
     /// Set the sampler for a texture binding
     void setFragmentSamplerState(const MTLSamplerStatePtr&, int32_t location);
 
+    /// Bind a texture to the vertex location
+    void setVertexTexture(const MTLTexturePtr&, int32_t location);
+
+    /// Set the sampler for a vertex texture binding
+    void setVertexSamplerState(const MTLSamplerStatePtr&, int32_t location);
+
     /// Set the render pipeline state
     void setRenderPipelineState(const MTLRenderPipelineStatePtr&);
 
@@ -64,6 +71,8 @@ public:
     void setCullMode(const MTL::CullMode);
     void setFrontFacingWinding(const MTL::Winding);
     void setScissorRect(const MTL::ScissorRect);
+
+    void setDepthRange(const Range<float>&);
 
 private:
     void pushDebugGroup(const char* name) override;
@@ -93,9 +102,13 @@ private:
     std::array<MTLTexturePtr, maxBinds> fragmentTextureBindings;
     std::array<MTLSamplerStatePtr, maxBinds> fragmentSamplerStates;
 
+    std::array<MTLTexturePtr, maxBinds> vertexTextureBindings;
+    std::array<MTLSamplerStatePtr, maxBinds> vertexSamplerStates;
+
     std::optional<MTL::CullMode> currentCullMode;
     std::optional<MTL::Winding> currentWinding;
     MTL::ScissorRect currentScissorRect;
+    std::optional<Range<float>> currentDepthRange;
 
     size_t width;
     size_t height;

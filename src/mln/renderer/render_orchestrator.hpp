@@ -6,6 +6,7 @@
 #include <mln/renderer/renderer.hpp>
 #include <mln/renderer/render_source_observer.hpp>
 #include <mln/renderer/render_light.hpp>
+#include <mln/renderer/texture_pool.hpp>
 #include <mln/style/image.hpp>
 #include <mln/style/source.hpp>
 #include <mln/style/layer.hpp>
@@ -20,6 +21,7 @@
 #include <map>
 #include <array>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -29,6 +31,8 @@ namespace mln {
 class ChangeRequest;
 class RendererObserver;
 class RenderSource;
+class RenderTerrain;
+class TerrainElevationIndex;
 class UpdateParameters;
 class RenderStaticData;
 class RenderedQueryOptions;
@@ -128,10 +132,10 @@ public:
 
     template <typename Func /* void(LayerGroupBase&) */>
     void visitLayerGroupsReversed(Func f) {
-        for (auto rit = layerGroupsByLayerIndex.rbegin(); rit != layerGroupsByLayerIndex.rend(); ++rit) {
-            if (rit->second) {
+        for (auto& rit : std::ranges::reverse_view(layerGroupsByLayerIndex)) {
+            if (rit.second) {
                 try {
-                    f(*rit->second);
+                    f(*rit.second);
                 } catch (...) {
                     observer->onRenderError(std::current_exception());
                 }
@@ -144,12 +148,14 @@ public:
                       const TransformState&,
                       const std::shared_ptr<UpdateParameters>&,
                       const PaintParameters& paintParameters,
-                      const RenderTree&);
+                      const RenderTree&,
+                      const TexturePool& texturePool);
 
     void processChanges();
 
     bool addRenderTarget(RenderTargetPtr);
     bool removeRenderTarget(const RenderTargetPtr&);
+    void addRenderTargets(const TexturePool& texturePool);
 
     template <typename Func /* void(RenderTarget&) */>
     void visitRenderTargets(Func f) {
@@ -171,6 +177,10 @@ public:
 
     const ZoomHistory& getZoomHistory() const { return zoomHistory; }
 
+    RenderSource* getRenderSource(const std::string& id) const;
+
+    RenderTerrain* getRenderTerrain() const { return renderTerrain.get(); }
+
     gfx::RenderingStats::FrameRenderedFeaturesMap&& moveFrameRenderedFeatures() {
         return std::move(frameRenderedFeatures);
     }
@@ -178,8 +188,6 @@ public:
 private:
     bool isLoaded() const;
     bool hasTransitions(TimePoint) const;
-
-    RenderSource* getRenderSource(const std::string& id) const;
 
     RenderLayer* getRenderLayer(const std::string& id);
     const RenderLayer* getRenderLayer(const std::string& id) const;
@@ -224,9 +232,13 @@ private:
     Immutable<std::vector<Immutable<style::Source::Impl>>> sourceImpls;
     Immutable<std::vector<Immutable<style::Layer::Impl>>> layerImpls;
 
+    // The style's global state as of the last update, used by "global-state" expressions.
+    std::shared_ptr<const GlobalStateMap> globalState;
+
     std::unordered_map<std::string, std::unique_ptr<RenderSource>> renderSources;
     std::unordered_map<std::string, std::unique_ptr<RenderLayer>> renderLayers;
     RenderLight renderLight;
+    std::unique_ptr<RenderTerrain> renderTerrain;
 
     CrossTileSymbolIndex crossTileSymbolIndex;
     PlacementController placementController;
@@ -235,6 +247,10 @@ private:
     std::array<double, 16> placedView{};
     std::set<std::string> placedLayers;
     bool symbolsChangedSincePlacement = true;
+    // The terrain the placement stood the labels on: whether it was on, and its heights (a new copy when the loaded
+    // DEM tiles, the mesh tiles or the exaggeration change; RenderTerrain::updateElevationIndex).
+    bool placedOnTerrain = false;
+    std::shared_ptr<const TerrainElevationIndex> placedTerrainHeights;
 
     const bool backgroundLayerAsColor;
     bool contextLost = false;

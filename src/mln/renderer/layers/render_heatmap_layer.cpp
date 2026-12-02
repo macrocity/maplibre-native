@@ -59,6 +59,17 @@ void RenderHeatmapLayer::layerChanged(const TransitionParameters& parameters,
 }
 
 void RenderHeatmapLayer::evaluate(const PropertyEvaluationParameters& parameters) {
+    if (colorRampGlobalState != parameters.globalState) {
+        const auto& rampValue = unevaluated.get<HeatmapColor>().getValue();
+        const bool rampAffected = (rampValue.getDependencies() & expression::Dependency::GlobalState) &&
+                                  expression::globalStateRefsIntersect(rampValue.getGlobalStateRefs(),
+                                                                       parameters.changedGlobalStateKeys.get());
+        colorRampGlobalState = parameters.globalState;
+        if (rampAffected) {
+            updateColorRamp();
+        }
+    }
+
     const auto previousProperties = staticImmutableCast<HeatmapLayerProperties>(evaluatedProperties);
     auto properties = makeMutable<HeatmapLayerProperties>(
         staticImmutableCast<HeatmapLayer::Impl>(baseImpl),
@@ -92,7 +103,7 @@ void RenderHeatmapLayer::updateColorRamp() {
             colorValue = HeatmapLayer::getDefaultHeatmapColor();
         }
 
-        applyColorRamp(colorValue, *colorRamp);
+        applyColorRamp(colorValue, *colorRamp, colorRampGlobalState.get());
     }
 }
 
@@ -176,14 +187,14 @@ void RenderHeatmapLayer::update(gfx::ShaderRegistry& shaders,
 
     // Set up a render target
     if (!renderTarget) {
-        renderTarget = context.createRenderTarget(size, gfx::TextureChannelDataType::HalfFloat);
+        renderTarget = context.createRenderTarget(size, gfx::TextureChannelDataType::HalfFloat, /*stencil=*/false);
         if (!renderTarget) {
             return;
         }
         activateRenderTarget(renderTarget, isRenderable, changes);
 
         // Set up tile layer group
-        auto tileLayerGroup = context.createTileLayerGroup(0, /*initialCapacity=*/64, getID());
+        auto tileLayerGroup = context.createTileLayerGroup(0, /*initialCapacity=*/64, getID(), true);
         if (!tileLayerGroup) {
             return;
         }
@@ -249,11 +260,8 @@ void RenderHeatmapLayer::update(gfx::ShaderRegistry& shaders,
         setRenderTileBucketID(tileID, bucket.getID());
 
         auto updateExisting = [&](gfx::Drawable& drawable) {
-            if (drawable.getLayerTweaker() != layerTweaker) {
-                // This drawable was produced on a previous style/bucket, and should not be updated.
-                return false;
-            }
-            return true;
+            // A drawable produced on a previous style/bucket should not be updated.
+            return drawable.getLayerTweaker() == layerTweaker;
         };
 
         if (updateTile(tileLayerGroup, renderPass, tileID, std::move(updateExisting))) {
@@ -323,7 +331,7 @@ void RenderHeatmapLayer::update(gfx::ShaderRegistry& shaders,
 
     // Set up texture layer group
     if (!layerGroup) {
-        if (auto layerGroup_ = context.createLayerGroup(layerIndex, /*initialCapacity=*/1, getID())) {
+        if (auto layerGroup_ = context.createLayerGroup(layerIndex, /*initialCapacity=*/1, getID(), true)) {
             if (textureTweaker) {
                 layerGroup_->addLayerTweaker(textureTweaker);
             }

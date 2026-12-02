@@ -1,5 +1,6 @@
 #include "android_renderer_frontend.hpp"
 
+#include <mln/renderer/update_parameters.hpp>
 #include <mln/tile/tile_operation.hpp>
 #include <mln/actor/scheduler.hpp>
 #include <mln/renderer/renderer.hpp>
@@ -17,6 +18,18 @@
 
 namespace mln {
 namespace android {
+
+namespace {
+
+// The live Renderer's actor. No Renderer (before the first surface, or after a reset) is a lifecycle
+// cancellation, as a retired actor's ask is: detail::withLiveRenderer turns both into an empty result.
+ActorRef<Renderer> liveActor(MapRenderer& mapRenderer) {
+    auto actor = mapRenderer.actor();
+    if (!actor) throw ActorUnavailable();
+    return *actor;
+}
+
+} // namespace
 
 // Forwards RendererObserver signals to the given
 // Delegate RendererObserver on the given RunLoop
@@ -46,6 +59,22 @@ public:
     }
 
     void onDidFinishRenderingMap() override { delegate.invoke(&RendererObserver::onDidFinishRenderingMap); }
+
+    void onTerrainCenterElevationChanged(double elevationMeters) override {
+        delegate.invoke(&RendererObserver::onTerrainCenterElevationChanged, elevationMeters);
+    }
+
+    void onTerrainElevationIndexChanged(std::shared_ptr<const TerrainElevationIndex> index) override {
+        delegate.invoke(&RendererObserver::onTerrainElevationIndexChanged, std::move(index));
+    }
+
+    void onTerrainEyeElevationChanged(double elevationMeters) override {
+        delegate.invoke(&RendererObserver::onTerrainEyeElevationChanged, elevationMeters);
+    }
+
+    void onTerrainTransitionTargetElevationChanged(double elevationMeters) override {
+        delegate.invoke(&RendererObserver::onTerrainTransitionTargetElevationChanged, elevationMeters);
+    }
 
     void onStyleImageMissing(const std::string& id, const StyleImageMissingCallback& done) override {
         delegate.invoke(&RendererObserver::onStyleImageMissing, id, done);
@@ -166,16 +195,14 @@ bool AndroidRendererFrontend::getTileCacheEnabled() const {
 }
 
 void AndroidRendererFrontend::reduceMemoryUse() {
-    return detail::withLiveRenderer([&]() {
-        mapRenderer.actor().invoke(&Renderer::reduceMemoryUse);
-    });
+    return detail::withLiveRenderer([&]() { liveActor(mapRenderer).invoke(&Renderer::reduceMemoryUse); });
 }
 
 std::vector<Feature> AndroidRendererFrontend::querySourceFeatures(const std::string& sourceID,
                                                                   const SourceQueryOptions& options) const {
     return detail::withLiveRenderer([&]() {
         // Waits for the result from the orchestration thread and returns
-        return mapRenderer.actor().ask(&Renderer::querySourceFeatures, sourceID, options).get();
+        return liveActor(mapRenderer).ask(&Renderer::querySourceFeatures, sourceID, options).get();
     });
 }
 
@@ -184,7 +211,7 @@ void AndroidRendererFrontend::setFeatureState(const std::string& sourceID,
                                               const std::string& featureID,
                                               const FeatureState& state) const {
     return detail::withLiveRenderer([&]() {
-        mapRenderer.actor().invoke(&Renderer::setFeatureState, sourceID, sourceLayerID, featureID, state);
+        liveActor(mapRenderer).invoke(&Renderer::setFeatureState, sourceID, sourceLayerID, featureID, state);
     });
 }
 
@@ -193,8 +220,9 @@ FeatureState AndroidRendererFrontend::getFeatureState(const std::string& sourceI
                                                       const std::string& featureID) const {
     return detail::withLiveRenderer([&]() {
         auto getFeatureState = static_cast<FeatureState (Renderer::*)(
-            const std::string&, const std::optional<std::string>&, const std::string&) const>(&Renderer::getFeatureState);
-        return mapRenderer.actor().ask(getFeatureState, sourceID, sourceLayerID, featureID).get();
+            const std::string&, const std::optional<std::string>&, const std::string&) const>(
+            &Renderer::getFeatureState);
+        return liveActor(mapRenderer).ask(getFeatureState, sourceID, sourceLayerID, featureID).get();
     });
 }
 
@@ -203,7 +231,7 @@ void AndroidRendererFrontend::removeFeatureState(const std::string& sourceID,
                                                  const std::optional<std::string>& featureID,
                                                  const std::optional<std::string>& stateKey) const {
     return detail::withLiveRenderer([&]() {
-        mapRenderer.actor().invoke(&Renderer::removeFeatureState, sourceID, sourceLayerID, featureID, stateKey);
+        liveActor(mapRenderer).invoke(&Renderer::removeFeatureState, sourceID, sourceLayerID, featureID, stateKey);
     });
 }
 
@@ -215,7 +243,7 @@ std::vector<Feature> AndroidRendererFrontend::queryRenderedFeatures(const Screen
             const = &Renderer::queryRenderedFeatures;
 
         // Waits for the result from the orchestration thread and returns
-        return mapRenderer.actor().ask(fn, box, options).get();
+        return liveActor(mapRenderer).ask(fn, box, options).get();
     });
 }
 
@@ -227,33 +255,21 @@ std::vector<Feature> AndroidRendererFrontend::queryRenderedFeatures(const Screen
             const = &Renderer::queryRenderedFeatures;
 
         // Waits for the result from the orchestration thread and returns
-        return mapRenderer.actor().ask(fn, point, options).get();
+        return liveActor(mapRenderer).ask(fn, point, options).get();
     });
 }
 
-AnnotationIDs AndroidRendererFrontend::queryPointAnnotations(const ScreenBox& box,
-                                                             const std::chrono::milliseconds& timeout) const {
-    return detail::withLiveRenderer([&]() -> AnnotationIDs {
+AnnotationIDs AndroidRendererFrontend::queryPointAnnotations(const ScreenBox& box) const {
+    return detail::withLiveRenderer([&]() {
         // Waits for the result from the orchestration thread and returns
-        auto future = mapRenderer.actor().ask(&Renderer::queryPointAnnotations, box);
-        if (future.wait_for(timeout) != std::future_status::ready) {
-            return {};
-        }
-
-        return future.get();
+        return liveActor(mapRenderer).ask(&Renderer::queryPointAnnotations, box).get();
     });
 }
 
-AnnotationIDs AndroidRendererFrontend::queryShapeAnnotations(const ScreenBox& box,
-                                                             const std::chrono::milliseconds& timeout) const {
-    return detail::withLiveRenderer([&]() -> AnnotationIDs {
+AnnotationIDs AndroidRendererFrontend::queryShapeAnnotations(const ScreenBox& box) const {
+    return detail::withLiveRenderer([&]() {
         // Waits for the result from the orchestration thread and returns
-        auto future = mapRenderer.actor().ask(&Renderer::queryShapeAnnotations, box);
-        if (future.wait_for(timeout) != std::future_status::ready) {
-            return {};
-        }
-
-        return future.get();
+        return liveActor(mapRenderer).ask(&Renderer::queryShapeAnnotations, box).get();
     });
 }
 
@@ -264,7 +280,7 @@ FeatureExtensionValue AndroidRendererFrontend::queryFeatureExtensions(
     const std::string& extensionField,
     const std::optional<std::map<std::string, mln::Value>>& args) const {
     return detail::withLiveRenderer([&]() {
-        return mapRenderer.actor()
+        return liveActor(mapRenderer)
             .ask(&Renderer::queryFeatureExtensions, sourceID, feature, extension, extensionField, args)
             .get();
     });

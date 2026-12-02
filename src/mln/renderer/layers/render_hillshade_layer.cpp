@@ -26,6 +26,8 @@
 #include <mln/gfx/shader_group.hpp>
 #include <mln/gfx/shader_registry.hpp>
 
+#include <unordered_set>
+
 namespace mln {
 
 using namespace style;
@@ -137,16 +139,25 @@ void RenderHillshadeLayer::layerRemoved(UniqueChangeRequestVec& changes) {
     removeRenderTargets(changes);
 }
 
-void RenderHillshadeLayer::addRenderTarget(const RenderTargetPtr& renderTarget, UniqueChangeRequestVec& changes) {
-    activateRenderTarget(renderTarget, true, changes);
-    activatedRenderTargets.emplace_back(renderTarget);
-}
-
 void RenderHillshadeLayer::removeRenderTargets(UniqueChangeRequestVec& changes) {
     for (const auto& renderTarget : activatedRenderTargets) {
         activateRenderTarget(renderTarget, false, changes);
     }
     activatedRenderTargets.clear();
+}
+
+void RenderHillshadeLayer::releaseRenderedTargets(UniqueChangeRequestVec& changes) {
+    // A tile's prepare pass only has to run once per bucket: its texture then holds the slope data that the
+    // tile drawable samples. Stop the orchestrator from drawing it again every frame, and free the prepare
+    // drawable with its DEM texture. The bucket keeps the target alive for the texture.
+    std::erase_if(activatedRenderTargets, [&](const RenderTargetPtr& renderTarget) {
+        if (!renderTarget->hasBeenRendered()) {
+            return false;
+        }
+        activateRenderTarget(renderTarget, false, changes);
+        renderTarget->removeLayerGroup(0);
+        return true;
+    });
 }
 
 static const std::string HillshadePrepareShaderGroupName = "HillshadePrepareShader";
@@ -165,6 +176,8 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
             globeMeshes.clear();
         }
     }
+    releaseRenderedTargets(changes);
+
     if (!renderTiles || renderTiles->empty()) {
         removeAllDrawables();
         return;
@@ -172,7 +185,7 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
 
     // Set up a layer group
     if (!layerGroup) {
-        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID())) {
+        if (auto layerGroup_ = context.createTileLayerGroup(layerIndex, /*initialCapacity=*/64, getID(), true)) {
             setLayerGroup(std::move(layerGroup_), changes);
         } else {
             return;
@@ -211,7 +224,10 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
     if (!staticDataSharedVertices) {
         staticDataSharedVertices = std::make_shared<HillshadeVertexVector>(RenderStaticData::rasterVertices());
     }
-    const auto staticDataIndices = RenderStaticData::quadTriangleIndices();
+    if (!staticDataSharedIndices) {
+        staticDataSharedIndices = std::make_shared<gfx::IndexVector<gfx::Triangles>>(
+            RenderStaticData::quadTriangleIndices());
+    }
     const auto staticDataSegments = RenderStaticData::rasterSegments();
 
     std::unique_ptr<gfx::DrawableBuilder> hillshadeBuilder;
@@ -240,6 +256,13 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
         return hillshadePrepareVertexAttrs;
     };
 
+    // Prepare targets of the tiles still in the cover this frame. Diffed against
+    // activatedRenderTargets below so departed tiles' targets are released; otherwise
+    // that list grows without bound while panning and pins every prepare target's
+    // offscreen + DEM textures forever (OOM).
+    std::vector<RenderTargetPtr> currentRenderTargets;
+    currentRenderTargets.reserve(renderTiles->size());
+
     for (const RenderTile& tile : *renderTiles) {
         const auto& tileID = tile.getOverscaledTileID();
 
@@ -260,17 +283,22 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
 
         if (!bucket.renderTargetPrepared) {
             // Set up tile render target
-            const uint16_t tilesize = bucket.getDEMData().dim;
-            auto renderTarget = context.createRenderTarget({tilesize, tilesize},
-                                                           gfx::TextureChannelDataType::UnsignedByte);
+            // One pixel wider than the tile on every side: the ring holds derivatives computed
+            // from the DEM's 2px border, so the hillshade draw's bilinear filter has a real
+            // neighbour to blend against at the tile edge instead of clamping (gl-js #8302).
+            const uint16_t tilesize = bucket.getDEMData().dim + 2;
+            auto renderTarget = context.createRenderTarget(
+                {tilesize, tilesize}, gfx::TextureChannelDataType::UnsignedByte, /*stencil=*/false);
             if (!renderTarget) {
                 continue;
             }
             bucket.renderTarget = renderTarget;
             bucket.renderTargetPrepared = true;
-            addRenderTarget(renderTarget, changes);
+            // The slope data only depends on the tile's elevation: draw the prepare pass once. A tile whose
+            // elevation changes (a neighbour's border) gets a new target and is drawn once more.
+            renderTarget->setRenderOnce(true);
 
-            auto singleTileLayerGroup = context.createTileLayerGroup(0, /*initialCapacity=*/1, getID());
+            auto singleTileLayerGroup = context.createTileLayerGroup(0, /*initialCapacity=*/1, getID(), false);
             if (!singleTileLayerGroup) {
                 return;
             }
@@ -290,8 +318,10 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
             hillshadePrepareBuilder->setVertexAttributes(getPrepareVertexAttributes());
             hillshadePrepareBuilder->setRawVertices(
                 {}, staticDataSharedVertices->elements(), gfx::AttributeDataType::Short2);
-            hillshadePrepareBuilder->setSegments(
-                gfx::Triangles(), staticDataIndices.vector(), staticDataSegments.data(), staticDataSegments.size());
+            hillshadePrepareBuilder->setSegments(gfx::Triangles(),
+                                                 staticDataSharedIndices->vector(),
+                                                 staticDataSegments.data(),
+                                                 staticDataSegments.size());
 
             std::shared_ptr<gfx::Texture2D> texture = context.createTexture2D();
             texture->setImage(bucket.getDEMData().getImagePtr());
@@ -313,6 +343,11 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
             }
         }
 
+        // This tile is in the cover; keep its prepare target active this frame.
+        if (bucket.renderTarget) {
+            currentRenderTargets.emplace_back(bucket.renderTarget);
+        }
+
         // Set up tile drawable
         std::shared_ptr<HillshadeVertexVector> vertices;
         std::shared_ptr<gfx::IndexVector<gfx::Triangles>> indices;
@@ -329,7 +364,7 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
             segments = &bucket.segments;
         } else {
             vertices = staticDataSharedVertices;
-            indices = std::make_shared<gfx::IndexVector<gfx::Triangles>>(staticDataIndices);
+            indices = staticDataSharedIndices;
         }
 
         if (!hillshadeBuilder) {
@@ -399,6 +434,33 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
             tileLayerGroup->addDrawable(renderPass, tileID, std::move(drawable));
             ++stats.drawablesAdded;
         }
+    }
+
+    // Reconcile the active prepare-target set with the tiles still in the cover. Release
+    // targets whose tile has left (frees their offscreen + DEM textures) and register any
+    // newly covered ones. Diffed by identity so persistent tiles cause no churn.
+    {
+        std::unordered_set<const void*> live;
+        live.reserve(currentRenderTargets.size());
+        for (const auto& rt : currentRenderTargets) {
+            live.insert(rt.get());
+        }
+        std::unordered_set<const void*> prev;
+        prev.reserve(activatedRenderTargets.size());
+        for (const auto& rt : activatedRenderTargets) {
+            prev.insert(rt.get());
+        }
+        for (const auto& rt : activatedRenderTargets) {
+            if (!live.contains(rt.get())) {
+                activateRenderTarget(rt, false, changes);
+            }
+        }
+        for (const auto& rt : currentRenderTargets) {
+            if (!prev.contains(rt.get())) {
+                activateRenderTarget(rt, true, changes);
+            }
+        }
+        activatedRenderTargets = std::move(currentRenderTargets);
     }
 }
 

@@ -8,6 +8,7 @@
 #include <mln/style/layer_observer.hpp>
 #include <mln/style/light_observer.hpp>
 #include <mln/style/projection_observer.hpp>
+#include <mln/style/terrain_observer.hpp>
 #include <mln/sprite/sprite_loader_observer.hpp>
 #include <mln/style/image.hpp>
 #include <mln/style/source.hpp>
@@ -19,6 +20,7 @@
 #include <mln/map/camera.hpp>
 
 #include <mln/util/noncopyable.hpp>
+#include <mln/util/feature.hpp>
 #include <mln/util/geo.hpp>
 
 #include <memory>
@@ -39,6 +41,7 @@ class Style::Impl : public SpriteLoaderObserver,
                     public LayerObserver,
                     public LightObserver,
                     public ProjectionObserver,
+                    public TerrainObserver,
                     public util::noncopyable {
 public:
     Impl(std::shared_ptr<FileSource>, float pixelRatio, const TaggedScheduler& threadPool_);
@@ -90,6 +93,18 @@ public:
     void setProjection(std::unique_ptr<Projection>);
     Projection* getProjection() const;
 
+    void setTerrain(std::unique_ptr<Terrain>);
+    Terrain* getTerrain() const;
+    /// Set a global state property. A null value resets the property to the
+    /// default defined in the style's root "state" property (or null).
+    void setGlobalStateProperty(const std::string& property, const Value& value);
+    GlobalStateMap getGlobalState() const;
+    std::shared_ptr<const GlobalStateMap> getGlobalStateShared() const;
+
+    /// Re-evaluate the visibility expressions of all layers against the
+    /// current global state.
+    void reevaluateLayerVisibilities();
+
     std::optional<Immutable<style::Image::Impl>> getImage(const std::string&) const;
     void addImage(std::unique_ptr<style::Image>);
     void removeImage(const std::string&);
@@ -127,7 +142,14 @@ private:
     TransitionOptions transitionOptions;
     std::unique_ptr<Light> light;
     std::unique_ptr<Projection> projection;
+    std::unique_ptr<Terrain> terrain;
     std::unordered_map<std::string, bool> spritesLoadingStatus;
+
+    // Global state for the "global-state" expression. The map itself is
+    // immutable and replaced wholesale on change so that it can be safely
+    // shared across threads.
+    std::shared_ptr<const GlobalStateMap> globalState = std::make_shared<const GlobalStateMap>();
+    GlobalStateMap globalStateDefaults;
 
     // Defaults
     std::string name;
@@ -152,6 +174,9 @@ private:
 
     // ProjectionObserver implementation.
     void onProjectionChanged(const Projection&) override;
+
+    // TerrainObserver implementation.
+    void onTerrainChanged(const Terrain&) override;
 
     Observer nullObserver;
     Observer* observer = &nullObserver;

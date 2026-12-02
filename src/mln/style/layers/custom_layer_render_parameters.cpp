@@ -2,6 +2,7 @@
 #include <mln/map/transform_state.hpp>
 #include <mln/renderer/paint_parameters.hpp>
 #include <mln/tile/tile_id.hpp>
+#include <mln/renderer/render_terrain.hpp>
 #include <mln/util/mat4.hpp>
 
 namespace mln {
@@ -34,6 +35,9 @@ CustomLayerRenderParameters::CustomLayerRenderParameters(const mln::PaintParamet
 #else
     depthRange3D = {0.0, 1.0};
 #endif
+    if (paintParameters.terrain) {
+        terrainExaggeration = paintParameters.terrain->getExaggeration();
+    }
 }
 
 } // namespace style

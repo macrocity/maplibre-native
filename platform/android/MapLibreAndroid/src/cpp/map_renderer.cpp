@@ -57,7 +57,20 @@ MapRenderer::MailboxData::MailboxData(Scheduler* scheduler_)
     assert(scheduler);
 }
 
+void MapRenderer::MailboxData::reset() {
+    std::shared_ptr<Mailbox> old;
+    {
+        std::scoped_lock lock(mutex);
+        old = std::move(mailbox);
+    }
+
+    if (old) {
+        old->close();
+    }
+}
+
 std::shared_ptr<Mailbox> MapRenderer::MailboxData::getMailbox() const noexcept {
+    std::scoped_lock lock(mutex);
     if (!mailbox) {
         mailbox = std::make_shared<Mailbox>(*scheduler);
     }
@@ -76,22 +89,31 @@ void MapRenderer::reset() {
             hasRenderer = static_cast<bool>(renderer);
         }
         if (hasRenderer) {
-            // Make sure to destroy the renderer on the GL Thread
-            auto self = ActorRef<MapRenderer>(*this, mailboxData.getMailbox());
-            self.ask(&MapRenderer::resetRenderer).wait();
+            // Make sure to destroy the renderer on the render Thread
+            if (GetCurrent(false) == this) {
+                resetRenderer();
+            } else {
+                auto self = ActorRef<MapRenderer>(*this, mailboxData.getMailbox());
+                self.ask(&MapRenderer::resetRenderer).wait();
+            }
         }
 
-        // Lock to make sure there is no concurrent initialisation on the gl thread
-        std::scoped_lock lock(initialisationMutex);
-        rendererObserver.reset();
+        {
+            // Lock to make sure there is no concurrent initialisation on the render thread
+            std::scoped_lock lock(initialisationMutex);
+            rendererObserver.reset();
+        }
+        // Closed outside initialisationMutex: closing waits for a message being received, and a control message
+        // (applyTileCachePolicy) takes initialisationMutex.
+        mailboxData.reset();
     } catch (const std::exception& exception) {
         Log::Error(Event::Android, std::string("MapRenderer::reset failed: ") + exception.what());
     }
 }
 
-ActorRef<Renderer> MapRenderer::actor() const {
+std::optional<ActorRef<Renderer>> MapRenderer::actor() {
     std::scoped_lock lock(initialisationMutex);
-    if (destroyed || !renderer) throw ActorUnavailable();
+    if (destroyed || !renderer) return std::nullopt;
     return rendererMailbox.ref(*renderer);
 }
 
@@ -223,19 +245,28 @@ void MapRenderer::requestSnapshot(SnapshotCallback callback) {
             }));
 }
 
-// Called on OpenGL thread //
+// Called on render thread //
 
 void MapRenderer::resetRenderer() {
-    std::scoped_lock lock(initialisationMutex);
-    rendererMailbox.close();
-    renderer.reset();
-
-    if (!asyncRendererCleanup) {
-        backend.reset();
+    {
+        std::scoped_lock lock(updateMutex);
+        updateParameters.reset();
     }
 
-    window.reset();
-    swapBehaviorFlush = false;
+    {
+        std::scoped_lock lock(initialisationMutex);
+
+        // Retire the actor before the Renderer it targets; the control mailbox stays open.
+        rendererMailbox.close();
+        renderer.reset();
+
+        if (!asyncRendererCleanup) {
+            backend.reset();
+        }
+
+        window.reset();
+        swapBehaviorFlush = false;
+    }
 }
 
 void MapRenderer::scheduleSnapshot(std::unique_ptr<SnapshotCallback> callback) {
