@@ -80,6 +80,18 @@ std::optional<uint8_t> Source::getMaxOverscaleFactorForParentTiles() const noexc
     return baseImpl->getMaxOverscaleFactorForParentTiles();
 }
 
+void Source::setHillshadeExaggerationZoom(std::optional<float> zoom) noexcept {
+    if (getHillshadeExaggerationZoom() == zoom) return;
+    auto newImpl = createMutable();
+    newImpl->setHillshadeExaggerationZoom(zoom);
+    baseImpl = std::move(newImpl);
+    observer->onSourceChanged(*this);
+}
+
+std::optional<float> Source::getHillshadeExaggerationZoom() const noexcept {
+    return baseImpl->getHillshadeExaggerationZoom();
+}
+
 void Source::dumpDebugLogs() const {
     Log::Info(Event::General, "Source::id: " + getID());
     Log::Info(Event::General, "Source::loaded: " + std::to_string(loaded));

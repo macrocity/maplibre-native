@@ -59,6 +59,16 @@ void RenderRasterDEMSource::updateInternal(const Tileset& tileset,
                            return std::make_unique<RasterDEMTile>(tileID, baseImpl->id, parameters, tileset, observer_);
                        });
     algorithm::updateTileMasks(tilePyramid.getRenderedTiles());
+    // A tile's border is backfilled from its neighbours when it loads (onTileChanged), from those held then. A
+    // neighbour that comes later from the cache, or loads while this tile waits in the cache, is never written
+    // into it, and the two tiles' edges then step against each other where they meet: the ground draws a cut
+    // there, and everything draped on it shifts along the cut. Fill in what is held now.
+    for (const auto& [id, held] : tilePyramid.getTiles()) {
+        auto& demtile = static_cast<RasterDEMTile&>(*held);
+        if (demtile.isRenderable() && demtile.neighboringTiles != DEMTileNeighbors::Complete) {
+            backfillNeighbors(demtile);
+        }
+    }
 }
 
 void RenderRasterDEMSource::onTilesetChanged() {
@@ -139,9 +149,9 @@ void RenderRasterDEMSource::keepElevationRangesOfHeldTiles() {
     addHeld(tilePyramid.getCache().getTiles());
 }
 
-void RenderRasterDEMSource::onTileChanged(Tile& tile) {
-    auto& demtile = static_cast<RasterDEMTile&>(tile);
-
+bool RenderRasterDEMSource::backfillNeighbors(RasterDEMTile& demtile) {
+    Tile& tile = demtile;
+    bool filled = false;
     std::map<DEMTileNeighbors, DEMTileNeighbors> opposites = {
         {DEMTileNeighbors::Left, DEMTileNeighbors::Right},
         {DEMTileNeighbors::Right, DEMTileNeighbors::Left},
@@ -191,6 +201,7 @@ void RenderRasterDEMSource::onTileChanged(Tile& tile) {
                 if (renderableNeighbor != nullptr && renderableNeighbor->isRenderable()) {
                     auto& borderTile = static_cast<RasterDEMTile&>(*renderableNeighbor);
                     demtile.backfillBorder(borderTile, mask);
+                    filled = true;
 
                     // if the border tile has not been backfilled by a previous
                     // instance of the main tile, backfill its corresponding
@@ -203,6 +214,13 @@ void RenderRasterDEMSource::onTileChanged(Tile& tile) {
             }
         }
     }
+
+    return filled;
+}
+
+void RenderRasterDEMSource::onTileChanged(Tile& tile) {
+    auto& demtile = static_cast<RasterDEMTile&>(tile);
+    backfillNeighbors(demtile);
 
     // Keep the tile's elevation range for the tile covers (see getElevationRange).
     if (const auto* bucket = demtile.getBucket()) {

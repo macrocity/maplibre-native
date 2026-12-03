@@ -33,7 +33,7 @@ struct HillshadePrepareTilePropsUBO {
     unpack: vec4<f32>,
     dimension: vec2<f32>,
     zoom: f32,
-    maxzoom: f32,
+    exaggeration_zoom: f32,
 };
 
 @group(0) @binding(2) var<uniform> drawable: HillshadePrepareDrawableUBO;
@@ -60,7 +60,7 @@ struct HillshadePrepareTilePropsUBO {
     unpack: vec4<f32>,
     dimension: vec2<f32>,
     zoom: f32,
-    maxzoom: f32,
+    exaggeration_zoom: f32,
 };
 
 @group(0) @binding(5) var<uniform> tileProps: HillshadePrepareTilePropsUBO;
@@ -95,15 +95,15 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let i = getElevation(texel + vec2<i32>(1, 1));
 
     var exaggerationFactor = 0.3;
-    if (tileProps.zoom < 4.5) {
+    if (tileProps.exaggeration_zoom < 4.5) {
         exaggerationFactor = 0.35;
     }
-    if (tileProps.zoom < 2.0) {
+    if (tileProps.exaggeration_zoom < 2.0) {
         exaggerationFactor = 0.4;
     }
     var exaggeration = 0.0;
-    if (tileProps.zoom < 15.0) {
-        exaggeration = (tileProps.zoom - 15.0) * exaggerationFactor;
+    if (tileProps.exaggeration_zoom < 15.0) {
+        exaggeration = (tileProps.exaggeration_zoom - 15.0) * exaggerationFactor;
     }
 
     let denom = pow(2.0, exaggeration + (28.2562 - tileProps.zoom));

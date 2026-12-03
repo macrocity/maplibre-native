@@ -8,7 +8,7 @@ layout (std140) uniform HillshadePrepareTilePropsUBO {
     highp vec4 u_unpack;
     highp vec2 u_dimension;
     highp float u_zoom;
-    highp float u_maxzoom;
+    highp float u_exaggeration_zoom;
 };
 
 float getElevation(ivec2 texel) {
@@ -54,11 +54,12 @@ void main() {
     // Convert the raw pixel-space derivative (slope) into world-space slope.
     // The conversion factor is: tileSize / (8 * meters_per_pixel).
     // meters_per_pixel is calculated as pow(2.0, 28.2562 - u_zoom).
-    // The exaggeration factor is applied to scale the effect at lower zooms.
+    // The exaggeration factor is applied to scale the effect at lower zooms: taken at u_exaggeration_zoom, the
+    // tile's own zoom unless its source sets one zoom for all its tiles (hillshadeExaggerationZoom).
     // See nickidlugash's awesome breakdown for more info
     // https://github.com/mapbox/mapbox-gl-js/pull/5286#discussion_r148419556
-    float exaggerationFactor = u_zoom < 2.0 ? 0.4 : u_zoom < 4.5 ? 0.35 : 0.3;
-    float exaggeration = u_zoom < 15.0 ? (u_zoom - 15.0) * exaggerationFactor : 0.0;
+    float exaggerationFactor = u_exaggeration_zoom < 2.0 ? 0.4 : u_exaggeration_zoom < 4.5 ? 0.35 : 0.3;
+    float exaggeration = u_exaggeration_zoom < 15.0 ? (u_exaggeration_zoom - 15.0) * exaggerationFactor : 0.0;
 
     vec2 deriv = vec2(
         (c + f + f + i) - (a + d + d + g),

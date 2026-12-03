@@ -122,8 +122,15 @@ public:
     /// Whether `render` has run at least once, so the texture holds the result
     bool hasBeenRendered() const noexcept { return hasRenderedContent; }
 
+    /// A drape target's deck texture (terrain::isDeckLayer): the deck layers over this target's tile, on nothing.
+    /// Null when no deck layer has anything here.
+    const gfx::Texture2DPtr* getDeckTexture() const;
+
 protected:
-    void renderDrapedLayerGroups(RenderOrchestrator&, PaintParameters&);
+    /// The draped layer groups into the current render pass: the deck layers (`deck`) or the ground's.
+    void renderDrapedLayerGroups(RenderOrchestrator&, PaintParameters&, bool deck);
+    /// Whether a deck layer has an enabled drawable over this target.
+    bool hasDeckContent(RenderOrchestrator&) const;
 
     /// What the draped layers would currently render into this target: how well
     /// they cover it, and a signature of the exact content
@@ -176,6 +183,11 @@ protected:
 
     gfx::Context& context;
     std::unique_ptr<gfx::OffscreenTexture> offscreenTexture;
+    // The deck layers' texture (getDeckTexture), made the first time they have something here
+    std::unique_ptr<gfx::OffscreenTexture> deckTexture;
+    bool deckTextureHasContent = false;
+    gfx::TextureChannelDataType textureType;
+    bool textureStencil = false;
     using LayerGroupMap = std::map<int32_t, LayerGroupBasePtr>;
     LayerGroupMap layerGroupsByLayerIndex;
     Color backgroundColor;

@@ -9,6 +9,8 @@
 
 namespace mln {
 
+class RasterDEMTile;
+
 class RenderRasterDEMSource final : public RenderTileSetSource {
 public:
     explicit RenderRasterDEMSource(Immutable<style::TileSource::Impl>, const TaggedScheduler&);
@@ -54,6 +56,8 @@ private:
     const style::TileSource::Impl& impl() const;
 
     void onTileChanged(Tile&) override;
+    /// Writes the held neighbours' edges into the tile's border, and its edges into theirs; true when any was new.
+    bool backfillNeighbors(RasterDEMTile&);
 
     void addElevationRange(const CanonicalTileID&, Range<int32_t>);
     /// Forget the ranges of tiles the pyramid no longer holds, in use or in its cache.

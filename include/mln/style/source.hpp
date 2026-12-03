@@ -116,6 +116,13 @@ public:
     // so any parent tile may be used.
     void setMaxOverscaleFactorForParentTiles(std::optional<uint8_t> overscaleFactor) noexcept;
     std::optional<uint8_t> getMaxOverscaleFactorForParentTiles() const noexcept;
+
+    // The zoom a hillshade layer drawing this raster-dem source takes its slope exaggeration at, for
+    // every tile alike. Unset, each tile is exaggerated for its own zoom, more at lower zooms, so a
+    // parent standing in for a tile that is not ready yet shades darker than the tile it stands in
+    // for, and the shading jumps each time the zoom crosses to tiles of another level.
+    void setHillshadeExaggerationZoom(std::optional<float> zoom) noexcept;
+    std::optional<float> getHillshadeExaggerationZoom() const noexcept;
     void dumpDebugLogs() const;
 
     virtual bool supportsLayerType(const mln::style::LayerTypeInfo*) const = 0;

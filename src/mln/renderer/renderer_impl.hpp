@@ -97,6 +97,8 @@ private:
     // changes; when it is unchanged - the common panning/idle case - the same map is reused,
     // which removes that per-frame cost on CPU-encode-bound devices. See render().
     std::map<UnwrappedTileID, std::size_t> perTargetDrapeSignature;
+    // The drape targets with a deck texture this frame (PaintParameters::deckDrapes)
+    std::vector<std::pair<UnwrappedTileID, gfx::Texture2DPtr>> deckDrapes;
 
     // Did the terrain drape cover have any targets last frame? The drape signature cache
     // short-circuits the draped tweakers when the content signature is unchanged, but while

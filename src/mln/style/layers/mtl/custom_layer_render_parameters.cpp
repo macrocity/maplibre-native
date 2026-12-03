@@ -1,5 +1,7 @@
 #include <mln/style/layers/mtl/custom_layer_render_parameters.hpp>
 #include <mln/renderer/paint_parameters.hpp>
+#include <mln/tile/tile_id.hpp>
+#include <mln/gfx/texture2d.hpp>
 #include <mln/renderer/render_terrain.hpp>
 #include <mln/mtl/render_pass.hpp>
 #include <mln/mtl/renderer_backend.hpp>
@@ -29,6 +31,17 @@ CustomLayerRenderParameters::CustomLayerRenderParameters(const mln::PaintParamet
         if (auto* terrain = paintParameters.terrain) {
             if (auto* depthTexture = terrain->getDrawnDepthTexture(paintParameters.context, renderable.getSize())) {
                 terrainDepthTexture = static_cast<mln::mtl::Texture2D&>(*depthTexture).getMetalTexture();
+            }
+            if (paintParameters.deckDrapes) {
+                for (const auto& [tile, texture] : *paintParameters.deckDrapes) {
+                    if (auto* metal = static_cast<mln::mtl::Texture2D&>(*texture).getMetalTexture()) {
+                        deckDrapes.push_back({tile.canonical.z,
+                                              static_cast<int>(tile.canonical.x),
+                                              static_cast<int>(tile.canonical.y),
+                                              tile.wrap,
+                                              metal});
+                    }
+                }
             }
         }
     }

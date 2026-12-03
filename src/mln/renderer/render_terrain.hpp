@@ -388,6 +388,10 @@ public:
      */
     bool isEnabled() const;
 
+    /// The DEM source the terrain is raised from (null until it resolves), for a tile cover that has to
+    /// account for the ground's height (DEMElevationProvider).
+    const RenderSource* getDEMSource() const { return demSource; }
+
     /**
      * @brief Remove the terrain's mesh layer group from the orchestrator.
      *

@@ -111,6 +111,7 @@ bool RenderHillshadeLayer::hasCrossfade() const {
 void RenderHillshadeLayer::prepare(const LayerPrepareParameters& params) {
     renderTiles = params.source->getRenderTiles();
     maxzoom = params.source->getMaxZoom();
+    exaggerationZoom = params.source->baseImpl->getHillshadeExaggerationZoom();
 
     updateRenderTileIDs();
 }
@@ -337,7 +338,7 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
                 drawable->setTileID(tileID);
                 drawable->setLayerTweaker(prepareLayerTweaker);
                 drawable->setData(std::make_unique<gfx::HillshadePrepareDrawableData>(
-                    bucket.getDEMData().stride, bucket.getDEMData().encoding, maxzoom));
+                    bucket.getDEMData().stride, bucket.getDEMData().encoding, maxzoom, exaggerationZoom));
                 singleTileLayerGroup->addDrawable(renderPass, tileID, std::move(drawable));
                 ++stats.drawablesAdded;
             }

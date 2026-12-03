@@ -4,10 +4,12 @@
 #include <mln/util/hash.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace mln {
@@ -50,6 +52,26 @@ inline bool shouldRebind(const DEMBinding& current, const DEMBinding& available)
 /// target, or a drawable built before it had a texture, is no change.
 inline bool drapeTextureReplaced(const DEMBinding& built, const gfx::Texture2D* current) {
     return current && built.drapeTexture && built.drapeTexture.get() != current;
+}
+
+/// A deck layer: its id starts with "deck:". It is draped like any other layer, but into each drape target's second
+/// texture (RenderTarget::getDeckTexture), cleared to nothing, instead of onto the ground, and never onto the screen.
+/// An app that raises its bridges in 3D draws them with its own geometry and that texture on top: the bridges' roads,
+/// lanes and zebras then come out of the same layers and the same rendering as the ground's, so nothing changes where
+/// a bridge begins or ends (Macrocity's DeckLayer, 2026-12-03).
+inline bool isDeckLayer(std::string_view id) {
+    return id.starts_with("deck:");
+}
+
+/// A drape is baked for a step of the zoom, not for every zoom: `kDrapeZoomSteps` steps a zoom level.
+/// A style's zoom curves (a colour or an opacity that changes between two zoom levels) are evaluated
+/// when a drape bakes, so a drape baked once a zoom level held them still through a pinch and they
+/// jumped at the next whole level: a road that turns dark between zoom 16 and 17 stayed pale, then
+/// turned dark at once at 17. With a step of a tenth of a level they follow the pinch, and a pinch
+/// within one step still reuses every bake.
+constexpr int kDrapeZoomSteps = 10;
+inline int32_t drapeZoomStep(double zoom) {
+    return static_cast<int32_t>(std::floor(zoom * kDrapeZoomSteps));
 }
 
 /// How many drape targets that already hold a bake may re-render this frame: the load mode's cap

@@ -244,7 +244,9 @@ void RenderImageSource::update(Immutable<style::Source::Impl> baseImpl_,
                                        .tileLodMinRadius = parameters.tileLodMinRadius,
                                        .tileLodScale = parameters.tileLodScale,
                                        .tileLodPitchThreshold = parameters.tileLodPitchThreshold,
-                                       .tileLodMode = parameters.tileLodMode},
+                                       .tileLodMode = parameters.tileLodMode,
+                                       // against the ground's height on terrain, as the sources' covers are
+                                       .elevationProvider = parameters.elevationProvider},
                                       transformState.getIntegerZoom(),
                                       zoomRange);
     for (auto tile : idealTiles) {

@@ -25,6 +25,8 @@ public:
     Duration getMinimumTileUpdateInterval() const { return minimumTileUpdateInterval; }
     void setMaxOverscaleFactorForParentTiles(std::optional<uint8_t> overscaleFactor) noexcept;
     std::optional<uint8_t> getMaxOverscaleFactorForParentTiles() const noexcept;
+    void setHillshadeExaggerationZoom(std::optional<float> zoom) noexcept { hillshadeExaggerationZoom = zoom; }
+    std::optional<float> getHillshadeExaggerationZoom() const noexcept { return hillshadeExaggerationZoom; }
 
     bool isVolatile() const { return volatileFlag; }
     void setVolatile(bool set) { volatileFlag = set; }
@@ -36,6 +38,7 @@ public:
 protected:
     std::optional<uint8_t> prefetchZoomDelta;
     std::optional<uint8_t> maxOverscaleFactor;
+    std::optional<float> hillshadeExaggerationZoom;
     Duration minimumTileUpdateInterval{Duration::zero()};
     bool volatileFlag = false;
 

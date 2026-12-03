@@ -42,7 +42,9 @@ RenderTarget::RenderTarget(gfx::Context& context_,
                            const Size size,
                            const gfx::TextureChannelDataType type,
                            const bool stencil)
-    : context(context_) {
+    : context(context_),
+      textureType(type),
+      textureStencil(stencil) {
     offscreenTexture = context.createOffscreenTexture(size, type, /*depth=*/true, stencil);
     backgroundColor = Color{0.0f, 0.0f, 0.0f, 1.0f};
 }
@@ -52,6 +54,33 @@ RenderTarget::~RenderTarget() = default;
 const gfx::Texture2DPtr& RenderTarget::getTexture() {
     return offscreenTexture->getTexture();
 };
+
+const gfx::Texture2DPtr* RenderTarget::getDeckTexture() const {
+    if (!deckTexture || !deckTextureHasContent) {
+        return nullptr;
+    }
+    return &deckTexture->getTexture();
+}
+
+bool RenderTarget::hasDeckContent(RenderOrchestrator& orchestrator) const {
+    if (!drapeTileID) {
+        return false;
+    }
+    bool found = false;
+    orchestrator.visitLayerGroups([&](LayerGroupBase& layerGroup) {
+        if (found || layerGroup.getType() != LayerGroupBase::Type::TileLayerGroup ||
+            !layerGroup.shouldRenderToTerrain() || !terrain::isDeckLayer(layerGroup.getName())) {
+            return;
+        }
+        static_cast<TileLayerGroup&>(layerGroup).visitDrawables([&](const gfx::Drawable& drawable) {
+            if (found || !drawable.getEnabled() || !drawable.getTileID()) {
+                return;
+            }
+            found = PaintParameters::tilesOverlap(drawable.getTileID()->toUnwrapped(), *drapeTileID);
+        });
+    });
+    return found;
+}
 
 bool RenderTarget::addLayerGroup(LayerGroupBasePtr layerGroup, const bool replace) {
     const auto index = layerGroup->getLayerIndex();
@@ -150,7 +179,7 @@ RenderTarget::DrapeCoverage RenderTarget::computeDrapeCoverage(RenderOrchestrato
     // is stable within a zoom level, so a pinch within one level must not invalidate it
     // every frame. Crossing an integer zoom changes the covering tiles (contentHash) and
     // re-renders anyway. Matches maplibre-gl-js (a terrain tile's texture is per tile-z).
-    coverage.zoom = static_cast<double>(static_cast<int32_t>(parameters.state.getZoom()));
+    coverage.zoom = static_cast<double>(terrain::drapeZoomStep(parameters.state.getZoom()));
     // NOTE: the paint-property epoch is deliberately NOT tracked here. gl-js keys its
     // terrain RTT cache on tile coverage + source revision, never on paint changes.
     // Tracking the global epoch re-rendered every drape target on any paint transition -
@@ -209,14 +238,15 @@ RenderTarget::DrapeCoverage RenderTarget::computeDrapeCoverage(RenderOrchestrato
     return coverage;
 }
 
-void RenderTarget::renderDrapedLayerGroups(RenderOrchestrator& orchestrator, PaintParameters& parameters) {
+void RenderTarget::renderDrapedLayerGroups(RenderOrchestrator& orchestrator, PaintParameters& parameters, bool deck) {
     // Following gl-js render_to_texture: every draped layer tile that overlaps this
     // target's tile is drawn into it; the vertex shader places overlapping tiles via
     // the drape_tile fields (see apply_drape_transform), so a parent tile standing in
     // for unloaded children renders into each child target it covers.
     const auto visitDrapedGroups = [&](auto&& visit, auto&& f) {
         visit([&](LayerGroupBase& layerGroup) {
-            if (layerGroup.getType() == LayerGroupBase::Type::TileLayerGroup && layerGroup.shouldRenderToTerrain()) {
+            if (layerGroup.getType() == LayerGroupBase::Type::TileLayerGroup && layerGroup.shouldRenderToTerrain() &&
+                terrain::isDeckLayer(layerGroup.getName()) == deck) {
                 f(layerGroup);
             }
         });
@@ -441,7 +471,30 @@ RenderTarget::RenderResult RenderTarget::render(RenderOrchestrator& orchestrator
     if (drapeTileID) {
         // Terrain drape target: render the orchestrator's draped layer groups
         // (their tweakers already ran in the main layer group update)
-        renderDrapedLayerGroups(orchestrator, parameters);
+        renderDrapedLayerGroups(orchestrator, parameters, /*deck=*/false);
+        // The deck layers, into their own texture cleared to nothing (terrain::isDeckLayer)
+        deckTextureHasContent = hasDeckContent(orchestrator);
+        if (deckTextureHasContent) {
+            if (!deckTexture) {
+                deckTexture = context.createOffscreenTexture(
+                    offscreenTexture->getSize(), textureType, /*depth=*/true, textureStencil);
+                deckTexture->setMipmapped(true, drapeMaxAnisotropy);
+            }
+            parameters.renderPass.reset();
+            parameters.encoder->present(*offscreenTexture);
+            parameters.renderPass = parameters.encoder->createRenderPass(
+                "deck render target",
+                {.renderable = *deckTexture,
+                 .clearColor = Color{0.0f, 0.0f, 0.0f, 0.0f},
+                 .clearDepth = 1.0f,
+                 .clearStencil = 0});
+#if MLN_RENDER_BACKEND_OPENGL
+            parameters.updateStencilBufferAvailability();
+#endif
+            parameters.invalidateTileClippingMasks();
+            context.bindGlobalUniformBuffers(*parameters.renderPass);
+            renderDrapedLayerGroups(orchestrator, parameters, /*deck=*/true);
+        }
         parameters.currentDrapeTile = {{0, 0, 0, 0}};
         parameters.currentDrapeTileID.reset();
         // Leaving drape placement: the masks just built do not apply to what renders next
@@ -485,7 +538,7 @@ RenderTarget::RenderResult RenderTarget::render(RenderOrchestrator& orchestrator
     }
 
     parameters.renderPass.reset();
-    parameters.encoder->present(*offscreenTexture);
+    parameters.encoder->present(drapeTileID && deckTextureHasContent ? *deckTexture : *offscreenTexture);
 
     // Render-once (hillshade prepare) target baked; skip it on subsequent frames.
     if (renderOnce) {

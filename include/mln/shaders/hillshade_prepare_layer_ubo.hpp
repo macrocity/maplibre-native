@@ -15,7 +15,7 @@ struct alignas(16) HillshadePrepareTilePropsUBO {
     /*  0 */ std::array<float, 4> unpack;
     /* 16 */ std::array<float, 2> dimension;
     /* 24 */ float zoom;
-    /* 28 */ float maxzoom;
+    /* 28 */ float exaggeration_zoom; // the zoom the slope exaggeration is taken at
     /* 32 */
 };
 static_assert(sizeof(HillshadePrepareTilePropsUBO) == 2 * 16);

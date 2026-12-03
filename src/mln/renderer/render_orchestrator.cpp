@@ -277,7 +277,11 @@ std::unique_ptr<RenderTree> RenderOrchestrator::createRenderTree(
         renderTerrain.reset();
     };
 
-    if (updateParameters->terrain) {
+    // The terrain is drawn on the flat map only: the globe has no terrain mesh, and a terrain set
+    // while the map is a globe drapes the layers into targets nothing draws, so the whole map is
+    // empty. A style whose projection steps from the globe to Mercator by zoom gets its terrain
+    // from the step on, and loses it again below.
+    if (updateParameters->terrain && !updateParameters->transformState.isGlobeRendering()) {
         const auto& terrainImpl = *updateParameters->terrain;
         const auto sourceImpl = [&](const auto& sources) -> const style::Source::Impl* {
             const auto it = std::ranges::find_if(

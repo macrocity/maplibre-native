@@ -1,4 +1,6 @@
 #include <mln/renderer/layers/render_background_layer.hpp>
+#include <mln/renderer/dem_elevation_provider.hpp>
+#include <mln/renderer/render_terrain.hpp>
 #include <mln/util/logging.hpp>
 #include <mln/util/subdivision_granularity.hpp>
 #include <mln/renderer/globe_tile_mesh.hpp>
@@ -24,6 +26,7 @@
 #include <mln/shaders/shader_program_base.hpp>
 
 #include <algorithm>
+#include <optional>
 
 namespace mln {
 
@@ -124,11 +127,22 @@ void RenderBackgroundLayer::update(gfx::ShaderRegistry& shaders,
     assert(updateParameters);
     const auto zoom = state.getIntegerZoom();
     Range<uint8_t> zoomRange(0, zoom);
+    // On 3D terrain the cover is tested against the ground's height, as every source's is
+    // (RenderOrchestrator's elevation provider): against the sea-level plane the tiles between the
+    // camera and where its view would meet sea level count as off-screen, and with the ground
+    // raised under a tilted camera those are the near field. Their drape targets then had no
+    // background, and the ground there drew blank: the near half of a 60 degree view at street zoom
+    // over 115 m Pest, all of it over 370 m Buda hills.
+    std::optional<DEMElevationProvider> elevation;
+    if (paintParameters.terrain && paintParameters.terrain->isEnabled()) {
+        elevation.emplace(paintParameters.terrain->getDEMSource(), paintParameters.terrain->getExaggeration());
+    }
     const auto tileCover = util::tileCover({.transformState = state,
                                             .tileLodMinRadius = updateParameters->tileLodMinRadius,
                                             .tileLodScale = updateParameters->tileLodScale,
                                             .tileLodPitchThreshold = updateParameters->tileLodPitchThreshold,
-                                            .tileLodMode = updateParameters->tileLodMode},
+                                            .tileLodMode = updateParameters->tileLodMode,
+                                            .elevationProvider = elevation ? &*elevation : nullptr},
                                            zoom,
                                            zoomRange);
 

@@ -16,6 +16,19 @@ NS_ASSUME_NONNULL_BEGIN
 @class MLNMapView;
 @class MLNStyle;
 
+#if MLN_RENDER_BACKEND_METAL
+/// A terrain drape tile's deck texture (``MLNCustomStyleLayer/deckDrapes``).
+MLN_EXPORT
+@interface MLNDeckDrape : NSObject
+@property (nonatomic, readonly) NSInteger z;
+@property (nonatomic, readonly) NSInteger x;
+@property (nonatomic, readonly) NSInteger y;
+@property (nonatomic, readonly) NSInteger wrap;
+@property (nonatomic, readonly) id<MTLTexture> texture;
+- (instancetype)initWithZ:(NSInteger)z x:(NSInteger)x y:(NSInteger)y wrap:(NSInteger)wrap texture:(id<MTLTexture>)texture;
+@end
+#endif
+
 /// A structure containing context needed to draw a frame in an ``MLNCustomStyleLayer``.
 typedef struct MLNStyleLayerDrawingContext {
   /// The size of the drawable area, in points.
@@ -120,6 +133,18 @@ MLN_EXPORT
 /// when terrain is off or its depth has not been rendered yet. It is only valid when
 /// using the Metal-based rendering backend.
 @property (nonatomic, weak, readonly, nullable) id<MTLTexture> terrainDepthTexture;
+
+/// The deck textures of the terrain drape tiles this frame, one per tile that a deck layer covers. A deck layer is a
+/// style layer whose identifier starts with `deck:`: it is drawn into these textures, on nothing (transparent), and
+/// never onto the ground or the screen, so a layer that raises the bridges in 3D can put the style's own rendering
+/// of them on its geometry.
+///
+/// Each texture covers its tile `z`/`x`/`y` (`wrap` worlds to the east), north-west corner first, like a raster
+/// tile. Its colours are premultiplied by alpha.
+///
+/// This property is set before ``drawInMapView:withContext:`` is called and is empty when terrain is off. It is only
+/// valid when using the Metal-based rendering backend.
+@property (nonatomic, readonly) NSArray<MLNDeckDrape *> *deckDrapes;
 #endif
 
 /// Returns an ``MLNCustomStyleLayer`` style layer object initialized with the given identifier.

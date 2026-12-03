@@ -55,7 +55,7 @@ void HillshadePrepareLayerTweaker::execute(LayerGroupBase& layerGroup, const Pai
             .unpack = getUnpackVector(drawableData.encoding),
             .dimension = {static_cast<float>(drawableData.stride), static_cast<float>(drawableData.stride)},
             .zoom = static_cast<float>(tileID.canonical.z),
-            .maxzoom = static_cast<float>(drawableData.maxzoom)};
+            .exaggeration_zoom = drawableData.exaggerationZoom.value_or(static_cast<float>(tileID.canonical.z))};
 
         auto& drawableUniforms = drawable.mutableUniformBuffers();
         drawableUniforms.createOrUpdate(idHillshadePrepareDrawableUBO, &drawableUBO, parameters.context);

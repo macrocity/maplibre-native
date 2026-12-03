@@ -26,8 +26,24 @@ class MLNCustomLayerHost;
 @property (nonatomic, weak, readwrite) MLNStyle *style;
 #if MLN_RENDER_BACKEND_METAL
 @property (nonatomic, weak, readwrite, nullable) id<MTLTexture> terrainDepthTexture;
+@property (nonatomic, readwrite) NSArray<MLNDeckDrape *> *deckDrapes;
 #endif
 @end
+
+#if MLN_RENDER_BACKEND_METAL
+@implementation MLNDeckDrape
+- (instancetype)initWithZ:(NSInteger)z x:(NSInteger)x y:(NSInteger)y wrap:(NSInteger)wrap texture:(id<MTLTexture>)texture {
+  if ((self = [super init])) {
+    _z = z;
+    _x = x;
+    _y = y;
+    _wrap = wrap;
+    _texture = texture;
+  }
+  return self;
+}
+@end
+#endif
 
 @implementation MLNCustomStyleLayer
 
@@ -156,6 +172,17 @@ public:
         static_cast<const mln::style::mtl::CustomLayerRenderParameters &>(parameters)
             .terrainDepthTexture;
     layer.terrainDepthTexture = (__bridge id<MTLTexture>)depthPtr;
+    const auto &deckDrapes =
+        static_cast<const mln::style::mtl::CustomLayerRenderParameters &>(parameters).deckDrapes;
+    NSMutableArray<MLNDeckDrape *> *drapes = [NSMutableArray arrayWithCapacity:deckDrapes.size()];
+    for (const auto &drape : deckDrapes) {
+      [drapes addObject:[[MLNDeckDrape alloc] initWithZ:drape.z
+                                                      x:drape.x
+                                                      y:drape.y
+                                                   wrap:drape.wrap
+                                                texture:(__bridge id<MTLTexture>)drape.texture]];
+    }
+    layer.deckDrapes = drapes;
 #endif
 
     MLNStyleLayerDrawingContext drawingContext = {

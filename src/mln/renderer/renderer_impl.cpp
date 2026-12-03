@@ -389,7 +389,7 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
         const bool terrainActive = orchestrator.getRenderTerrain() != nullptr;
         bool drapedContentChanged = true;
         if (terrainActive) {
-            const int32_t zoomLevel = static_cast<int32_t>(parameters.state.getZoom());
+            const int32_t zoomLevel = terrain::drapeZoomStep(parameters.state.getZoom());
             // Single pass over all draped drawables: fold each covering-tile hash into the
             // global signature and record (tile, hash) in a flat vector. A target's own
             // signature is then an order-independent sum of the hashes whose tile overlaps
@@ -677,6 +677,16 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
                 }
             }
         });
+        // The deck textures for the custom layers (PaintParameters::deckDrapes)
+        deckDrapes.clear();
+        orchestrator.visitRenderTargets([&](RenderTarget& renderTarget) {
+            if (const auto& tile = renderTarget.getDrapeTileID()) {
+                if (const auto* texture = renderTarget.getDeckTexture(); texture && *texture) {
+                    deckDrapes.emplace_back(*tile, *texture);
+                }
+            }
+        });
+        parameters.deckDrapes = &deckDrapes;
     };
 
     const auto commonClearPass = [&] {
@@ -715,8 +725,9 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
         // where 2D layers carry no depth and are painted bottom to top. Draped groups render only into
         // the terrain render targets.
         const auto renderOpaque = [&](LayerGroupBase& layerGroup) {
-            if (!parameters.terrain || layerGroup.getType() != LayerGroupBase::Type::TileLayerGroup ||
-                !layerGroup.shouldRenderToTerrain()) {
+            if ((!parameters.terrain || layerGroup.getType() != LayerGroupBase::Type::TileLayerGroup ||
+                 !layerGroup.shouldRenderToTerrain()) &&
+                !terrain::isDeckLayer(layerGroup.getName())) {
                 layerGroup.render(orchestrator, parameters);
             }
         };
@@ -752,8 +763,9 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
         // terrain render targets (RenderTarget::renderDrapedLayerGroups)
         parameters.currentLayer = static_cast<uint32_t>(orchestrator.numLayerGroups()) - 1;
         orchestrator.visitLayerGroups([&](LayerGroupBase& layerGroup) {
-            if (!parameters.terrain || layerGroup.getType() != LayerGroupBase::Type::TileLayerGroup ||
-                !layerGroup.shouldRenderToTerrain()) {
+            if ((!parameters.terrain || layerGroup.getType() != LayerGroupBase::Type::TileLayerGroup ||
+                 !layerGroup.shouldRenderToTerrain()) &&
+                !terrain::isDeckLayer(layerGroup.getName())) {
                 layerGroup.render(orchestrator, parameters);
             }
             if (parameters.currentLayer > 0) {

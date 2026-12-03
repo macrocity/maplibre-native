@@ -15,7 +15,9 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <optional>
+#include <vector>
 
 namespace mln {
 
@@ -34,6 +36,8 @@ class RendererBackend;
 class CommandEncoder;
 class RenderPass;
 class ShaderRegistry;
+class Texture2D;
+using Texture2DPtr = std::shared_ptr<Texture2D>;
 } // namespace gfx
 
 class TransformParameters {
@@ -116,6 +120,9 @@ public:
     /// Layer id -> revision of its style (RenderLayer::styleRevision), for drape targets to tell
     /// an app-animated layer (a line-gradient reveal) from unchanged content.
     const std::unordered_map<std::string, std::uintptr_t>* drapeLayerRevisions = nullptr;
+    /// This frame's drape targets that have a deck texture (terrain::isDeckLayer), for custom layers that draw the
+    /// bridges in 3D with it. Owned by the renderer for the frame; null off-terrain.
+    const std::vector<std::pair<UnwrappedTileID, gfx::Texture2DPtr>>* deckDrapes = nullptr;
 
     RenderPass pass = RenderPass::Opaque;
     MapMode mapMode;

@@ -7,6 +7,8 @@
 #include <mln/style/layers/hillshade_layer_properties.hpp>
 #include <mln/tile/tile_id.hpp>
 
+#include <optional>
+
 namespace mln {
 
 class HillshadeLayerTweaker;
@@ -50,6 +52,7 @@ private:
     // Paint properties
     style::HillshadePaintProperties::Unevaluated unevaluated;
     uint8_t maxzoom = util::TERRAIN_RGB_MAXZOOM;
+    std::optional<float> exaggerationZoom; // the source's (Source::setHillshadeExaggerationZoom)
 
     std::array<float, 2> getLatRange(const UnwrappedTileID& id);
     std::array<float, 2> getLight(const PaintParameters& parameters);

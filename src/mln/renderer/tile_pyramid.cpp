@@ -132,8 +132,11 @@ void TilePyramid::update(const std::vector<Immutable<style::LayerProperties>>& l
     if (std::cmp_greater_equal(overscaledZoom, zoomRange.min)) {
         int32_t idealZoom = std::min<int32_t>(zoomRange.max, overscaledZoom);
 
-        // Make sure we're not reparsing overzoomed raster tiles.
-        if (type == SourceType::Raster) {
+        // Make sure we're not reparsing overzoomed raster tiles. A raster-dem tile is the same picture at
+        // every zoom past its source's maximum too: as an overscaled id it was made, loaded, decoded,
+        // backfilled and its hillshade prepared again each time the zoom crossed a whole number, and the
+        // hillshade blinked between the copies while zooming (maplibre-gl-js reparses neither).
+        if (type == SourceType::Raster || type == SourceType::RasterDEM) {
             tileZoom = idealZoom;
         }
 

@@ -8,6 +8,7 @@
 #include <Metal/Metal.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace mln {
 
@@ -28,6 +29,15 @@ struct CustomLayerRenderParameters : mln::style::CustomLayerRenderParameters {
     /// The terrain depth pass's packed-RGBA output for this frame, or null when terrain is off or
     /// the pass has not drawn yet. Set only while drawing in the main render pass.
     MTL::Texture *terrainDepthTexture = nullptr;
+
+    /// A drape tile's deck texture (terrain::isDeckLayer): the bridges' layers over tile z/x/y (x without the wrap,
+    /// `wrap` worlds over), on nothing, tile-local like the ground's drape (north-west corner first).
+    struct DeckDrape {
+        int z, x, y, wrap;
+        MTL::Texture *texture;
+    };
+    /// This frame's deck textures. Set only while drawing in the main render pass.
+    std::vector<DeckDrape> deckDrapes;
 
     CustomLayerRenderParameters(const PaintParameters &);
 };

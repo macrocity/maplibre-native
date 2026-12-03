@@ -226,6 +226,44 @@ std::optional<std::unique_ptr<Source>> convertImageSource(const std::string& id,
 
     return {std::move(result)};
 }
+// Native options a style may set on any source (not in the style spec, which maplibre-gl-js ignores):
+// "prefetchZoomDelta" (Source::setPrefetchZoomDelta), "maxOverscaleFactorForParentTiles"
+// (Source::setMaxOverscaleFactorForParentTiles) and, for a raster-dem source, "hillshadeExaggerationZoom"
+// (Source::setHillshadeExaggerationZoom).
+bool applySourceOptions(Source& source, const Convertible& value, Error& error) {
+    const auto level = [&](const char* name, std::optional<uint8_t>& out) {
+        const auto member = objectMember(value, name);
+        if (!member) return true;
+        const auto number = toNumber(*member);
+        if (!number || *number < 0 || *number > 24) {
+            error.message = std::string("invalid ") + name;
+            return false;
+        }
+        out = static_cast<uint8_t>(*number);
+        return true;
+    };
+    std::optional<uint8_t> prefetch;
+    std::optional<uint8_t> overscale;
+    if (!level("prefetchZoomDelta", prefetch) || !level("maxOverscaleFactorForParentTiles", overscale)) {
+        return false;
+    }
+    std::optional<float> exaggerationZoom;
+    if (const auto member = objectMember(value, "hillshadeExaggerationZoom")) {
+        const auto number = toNumber(*member);
+        if (!number || *number < 0 || *number > 24) {
+            error.message = "invalid hillshadeExaggerationZoom";
+            return false;
+        }
+        exaggerationZoom = *number;
+    }
+    // A source fresh from the parser has no observer yet; the setters report to it
+    source.setObserver(nullptr);
+    if (prefetch) source.setPrefetchZoomDelta(prefetch);
+    if (overscale) source.setMaxOverscaleFactorForParentTiles(overscale);
+    if (exaggerationZoom) source.setHillshadeExaggerationZoom(exaggerationZoom);
+    return true;
+}
+
 } // namespace
 
 std::optional<std::unique_ptr<Source>> Converter<std::unique_ptr<Source>>::operator()(const Convertible& value,
@@ -248,20 +286,25 @@ std::optional<std::unique_ptr<Source>> Converter<std::unique_ptr<Source>>::opera
         return std::nullopt;
     }
     const std::string& tname = type.value();
+    std::optional<std::unique_ptr<Source>> source;
     if (tname == "raster") {
-        return convertRasterSource(id, value, error);
+        source = convertRasterSource(id, value, error);
     } else if (tname == "raster-dem") {
-        return convertRasterDEMSource(id, value, error);
+        source = convertRasterDEMSource(id, value, error);
     } else if (tname == "vector") {
-        return convertVectorSource(id, value, error);
+        source = convertVectorSource(id, value, error);
     } else if (tname == "geojson") {
-        return convertGeoJSONSource(id, value, error);
+        source = convertGeoJSONSource(id, value, error);
     } else if (tname == "image") {
-        return convertImageSource(id, value, error);
+        source = convertImageSource(id, value, error);
     } else {
         error.message = "invalid source type";
         return std::nullopt;
     }
+    if (source && *source && !applySourceOptions(**source, value, error)) {
+        return std::nullopt;
+    }
+    return source;
 }
 
 } // namespace conversion

@@ -25,7 +25,7 @@ struct alignas(16) HillshadePrepareTilePropsUBO {
     /*  0 */ float4 unpack;
     /* 16 */ float2 dimension;
     /* 24 */ float zoom;
-    /* 28 */ float maxzoom;
+    /* 28 */ float exaggeration_zoom;
     /* 32 */
 };
 static_assert(sizeof(HillshadePrepareTilePropsUBO) == 2 * 16, "wrong size");
@@ -119,8 +119,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]],
     // The conversion factor is: tileSize / (8 * meters_per_pixel).
     // meters_per_pixel is calculated as pow(2.0, 28.2562 - u_zoom).
     // The exaggeration factor is applied to scale the effect at lower zooms.
-    float exaggerationFactor = tileProps.zoom < 2.0 ? 0.4 : tileProps.zoom < 4.5 ? 0.35 : 0.3;
-    float exaggeration = tileProps.zoom < 15.0 ? (tileProps.zoom - 15.0) * exaggerationFactor : 0.0;
+    float exaggerationFactor = tileProps.exaggeration_zoom < 2.0 ? 0.4 : tileProps.exaggeration_zoom < 4.5 ? 0.35 : 0.3;
+    float exaggeration = tileProps.exaggeration_zoom < 15.0 ? (tileProps.exaggeration_zoom - 15.0) * exaggerationFactor : 0.0;
 
     float2 deriv = float2(
         (c + f + f + i) - (a + d + d + g),
