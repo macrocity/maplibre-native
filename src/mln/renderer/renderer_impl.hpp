@@ -97,6 +97,7 @@ private:
     // changes; when it is unchanged - the common panning/idle case - the same map is reused,
     // which removes that per-frame cost on CPU-encode-bound devices. See render().
     std::map<UnwrappedTileID, std::size_t> perTargetDrapeSignature;
+    std::map<UnwrappedTileID, std::size_t> perTargetDrapeContent; // (without the zoom step)
     // The drape targets with a deck texture this frame (PaintParameters::deckDrapes)
     std::vector<std::pair<UnwrappedTileID, gfx::Texture2DPtr>> deckDrapes;
 

@@ -104,7 +104,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]],
     const int edges = int(drawable.skirt_edges);
     const bool bare = (pos.y == 0.0 && (edges & 1) == 0) || (pos.x == 8192.0 && (edges & 2) == 0) ||
                       (pos.y == 8192.0 && (edges & 4) == 0) || (pos.x == 0.0 && (edges & 8) == 0);
-    const float ele_delta = (float(vertx.pos.z) == 1.0 && !bare) ? props.elevation_offset : 0.0;
+    // As deep as a crack can be, an 80th of the tile's width (its zoom is in the edges' upper bits), 3 m at least for a
+    // step in a steep hill, and not hundreds of metres: a deeper one is a wall across a tunnel under the hill (Macrocity, 2026-12-22).
+    const float crack = min(props.elevation_offset, max(3.0, 0.5e6 / exp2(float(edges >> 8))));
+    const float ele_delta = (float(vertx.pos.z) == 1.0 && !bare) ? crack : 0.0;
     float4 position = drawable.matrix * float4(pos.x, pos.y, elevation - ele_delta, 1.0);
 
     return {

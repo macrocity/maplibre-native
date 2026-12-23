@@ -117,6 +117,8 @@ public:
     /// whose own content changed re-scan/re-render - not all of them, as the global
     /// signature would force. Owned by the renderer for the frame; null off-terrain.
     const std::map<UnwrappedTileID, std::size_t>* perTargetDrapeSignature = nullptr;
+    /// The same without the zoom step: whether a target would only bake again for the zoom.
+    const std::map<UnwrappedTileID, std::size_t>* perTargetDrapeContent = nullptr;
     /// Layer id -> revision of its style (RenderLayer::styleRevision), for drape targets to tell
     /// an app-animated layer (a line-gradient reveal) from unchanged content.
     const std::unordered_map<std::string, std::uintptr_t>* drapeLayerRevisions = nullptr;

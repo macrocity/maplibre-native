@@ -14,7 +14,8 @@ enum CompressionFormat {
 };
 
 bool is_compressed(const std::string&);
-std::string compress(const std::string& raw, int windowBits = CompressionFormat::ZLIB);
+/// `level`: zlib's, 1 (fast) to 9 (small), -1 its default.
+std::string compress(const std::string& raw, int windowBits = CompressionFormat::ZLIB, int level = -1);
 std::string decompress(const std::string& raw, int windowBits = CompressionFormat::DETECT);
 
 std::uint32_t crc32(const void* raw, size_t size) noexcept;

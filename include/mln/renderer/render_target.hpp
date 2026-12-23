@@ -122,6 +122,11 @@ public:
     /// Whether `render` has run at least once, so the texture holds the result
     bool hasBeenRendered() const noexcept { return hasRenderedContent; }
 
+    /// Whether the drape target holds a bake of the content it would draw now, but of another zoom step.
+    bool onlyZoomBehind(const PaintParameters&) const;
+    /// When it baked last: a number that grows with every bake of any target.
+    uint64_t getBakeCount() const noexcept { return bakeCount; }
+
     /// A drape target's deck texture (terrain::isDeckLayer): the deck layers over this target's tile, on nothing.
     /// Null when no deck layer has anything here.
     const gfx::Texture2DPtr* getDeckTexture() const;
@@ -230,6 +235,9 @@ protected:
     // per-target (not global), an unrelated tile loading elsewhere no longer forces
     // this target to re-scan. Unset until the target has been evaluated once.
     std::optional<std::size_t> bakedSignature;
+    // The same without the zoom step, as of the last bake (PaintParameters::perTargetDrapeContent)
+    std::optional<std::size_t> bakedContent;
+    uint64_t bakeCount = 0;
 };
 
 } // namespace mln

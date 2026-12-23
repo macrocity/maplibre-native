@@ -1,4 +1,5 @@
 #include <mln/renderer/render_terrain.hpp>
+#include <mln/gfx/cull_face_mode.hpp>
 #include <mln/renderer/sources/render_tile_source.hpp>
 #include <mln/renderer/tile_pyramid.hpp>
 #include <mln/renderer/update_parameters.hpp>
@@ -1731,6 +1732,10 @@ std::unique_ptr<gfx::Drawable> RenderTerrain::createDrawableForTile(gfx::Context
         builder->setColorMode(gfx::ColorMode::unblended());
         builder->setEnableDepth(true);
         builder->setIs3D(true);
+        // The ground from above only (Macrocity, 2026-12-22): from under it (a camera in a tunnel, in a hill) its
+        // underside drew over everything, and where a tunnel leaves a hill the height field climbs from the road
+        // to the hill across the tunnel's mouth, a wall in front of the way out
+        builder->setCullFaceMode(gfx::CullFaceMode::backCCW());
     }
 
     // Set vertex data - copy vertices to raw buffer

@@ -324,6 +324,16 @@ void RenderTarget::renderDrapedLayerGroups(RenderOrchestrator& orchestrator, Pai
     }
 }
 
+bool RenderTarget::onlyZoomBehind(const PaintParameters& parameters) const {
+    if (!drapeTileID || !hasRenderedContent || holdingForContent || !bakedContent ||
+        !parameters.perTargetDrapeContent ||
+        bakedCoverage.zoom == static_cast<double>(terrain::drapeZoomStep(parameters.state.getZoom()))) {
+        return false;
+    }
+    const auto it = parameters.perTargetDrapeContent->find(*drapeTileID);
+    return it != parameters.perTargetDrapeContent->end() && it->second == *bakedContent;
+}
+
 RenderTarget::RenderResult RenderTarget::render(RenderOrchestrator& orchestrator,
                                                 const RenderTree& renderTree,
                                                 PaintParameters& parameters,
@@ -417,6 +427,15 @@ RenderTarget::RenderResult RenderTarget::render(RenderOrchestrator& orchestrator
         }
 
         bakedCoverage = coverage;
+        static uint64_t bakes = 0;
+        bakeCount = ++bakes;
+        bakedContent.reset();
+        if (parameters.perTargetDrapeContent) {
+            if (const auto it = parameters.perTargetDrapeContent->find(*drapeTileID);
+                it != parameters.perTargetDrapeContent->end()) {
+                bakedContent = it->second;
+            }
+        }
         bakedSignature = targetSignature;
         holdingForContent = false;
 

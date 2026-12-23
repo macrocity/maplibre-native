@@ -74,6 +74,12 @@ inline int32_t drapeZoomStep(double zoom) {
     return static_cast<int32_t>(std::floor(zoom * kDrapeZoomSteps));
 }
 
+/// How many drape targets may bake again in one frame for a new zoom step alone (their content as it was). A quick
+/// pinch passes a step every frame or two, and every target of a tilted city view (some forty, many of 1024 px)
+/// baking for each of them kept the GPU busy for up to 200 ms a frame (Macrocity, 2026-12-23). The targets that have
+/// waited longest go first, so each is at most a few steps behind, and all are right a few frames after the pinch.
+constexpr std::size_t kDrapeZoomRebakesPerFrame = 6;
+
 /// How many drape targets that already hold a bake may re-render this frame: the load mode's cap
 /// (`cap` <= 0 is unlimited) less the `replaced` targets, which the pool made anew this frame and
 /// which bake at once on their new textures. One cap then governs both, instead of a frame

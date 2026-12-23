@@ -183,6 +183,11 @@ void TransformState::getProjMatrix(mat4& projMatrix, uint16_t nearZ, bool aligne
 
     const double cameraToCenterDistance = getCameraToCenterDistance();
     const ScreenCoordinate offset = getCenterOffset();
+    // The default near plane (1 px) at 5 % of the camera's distance to the centre (Macrocity, 2026-12-22): with the
+    // far plane at the horizon of a steep view, a 1 px near plane left the depth buffer too coarse for buildings a few
+    // hundred metres away (their faces fought while the camera moved). The terrain, the map's elevated layers and
+    // the custom layers all draw with this projection, so they still hide each other correctly.
+    const double near = nearZ == 1 ? std::max(1.0, 0.05 * cameraToCenterDistance) : double(nearZ);
 
     const double limitedPitch = util::clamp(getPitch(), 0.0, maxMercatorHorizonAngle);
     const double cameraToSeaLevelDistance = cameraToCenterDistance + std::abs(z) / std::cos(limitedPitch);
@@ -209,7 +214,7 @@ void TransformState::getProjMatrix(mat4& projMatrix, uint16_t nearZ, bool aligne
 
     mat4 worldToCamera = camera.getWorldToCamera(scale, viewportMode == ViewportMode::FlippedY, getLatLng().latitude());
     mat4 cameraToClip = camera.getCameraToClipPerspective(
-        getFieldOfView(), static_cast<double>(size.width) / size.height, nearZ, farZ);
+        getFieldOfView(), static_cast<double>(size.width) / size.height, near, farZ);
 
     // Move the center of perspective to center of specified edgeInsets.
     // Values are in range [-1, 1] where the upper and lower range values

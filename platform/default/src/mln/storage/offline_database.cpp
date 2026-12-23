@@ -322,7 +322,9 @@ std::pair<bool, uint64_t> OfflineDatabase::putInternal(const Resource& resource,
     uint64_t size = 0;
 
     if (response.data) {
-        compressedData = util::compress(*response.data);
+        // Fast rather than small: every lookup waits behind this on the database's one thread, and a dense
+        // tile took three times as long at zlib's default level for a sixth less.
+        compressedData = util::compress(*response.data, util::CompressionFormat::ZLIB, 1);
         compressed = compressedData.size() < response.data->size();
         size = compressed ? compressedData.size() : response.data->size();
     }

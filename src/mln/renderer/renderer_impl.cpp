@@ -28,7 +28,9 @@
 #include <mln/renderer/layer_group.hpp> // drape signature: TileLayerGroup::visitDrawables
 #include <mln/renderer/bucket.hpp>      // drape signature: Bucket::getID content revision
 #include <mln/util/hash.hpp>            // drape signature: hash_combine
+#include <algorithm>
 #include <map>
+#include <vector>
 #include <mln/renderer/render_terrain.hpp>
 #include <mln/renderer/dem_elevation_provider.hpp>
 #include <mln/renderer/layers/terrain_layer_tweaker.hpp>
@@ -464,6 +466,7 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
             // unchanged signature guarantees the same targets with the same per-target sums.
             if (drapedContentChanged) {
                 perTargetDrapeSignature.clear();
+                perTargetDrapeContent.clear();
                 orchestrator.visitRenderTargets([&](RenderTarget& renderTarget) {
                     const auto& tid = renderTarget.getDrapeTileID();
                     if (!tid) {
@@ -476,11 +479,13 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
                         }
                     }
                     util::hash_combine(sig, drapedGroupCount);
+                    perTargetDrapeContent[*tid] = sig;
                     util::hash_combine(sig, zoomLevel);
                     perTargetDrapeSignature[*tid] = sig;
                 });
             }
             parameters.perTargetDrapeSignature = &perTargetDrapeSignature;
+            parameters.perTargetDrapeContent = &perTargetDrapeContent;
             parameters.drapeLayerRevisions = &layerIdentities;
         }
         // Latch whether the drape cover had targets this frame, for the re-bake trigger above.
@@ -643,8 +648,27 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
         // map's TerrainLoadMode; Quality (default) is unlimited. The targets the pool replaced
         // this frame bake over it too, and are already taken off it here.
         int drapeBudget = terrain::drapeRerenderBudget(drapeCap, replacedDrapeTiles.size());
+        // Of the targets that are only a zoom step behind, those that have waited longest bake in this frame
+        // (terrain::kDrapeZoomRebakesPerFrame). A still image has one frame, so there all of them do.
+        std::vector<RenderTarget*> zoomBehind;
+        if (updateParameters->mode == MapMode::Continuous) {
+            orchestrator.visitRenderTargets([&](RenderTarget& renderTarget) {
+                if (renderTarget.onlyZoomBehind(parameters)) {
+                    zoomBehind.push_back(&renderTarget);
+                }
+            });
+            std::ranges::stable_sort(zoomBehind, {}, [](const RenderTarget* target) { return target->getBakeCount(); });
+            zoomBehind.erase(zoomBehind.begin(),
+                             zoomBehind.begin() + static_cast<std::ptrdiff_t>(
+                                                      std::min(zoomBehind.size(), terrain::kDrapeZoomRebakesPerFrame)));
+        }
         orchestrator.visitRenderTargets([&](RenderTarget& renderTarget) {
             if (renderTarget.getDrapeTileID()) {
+                if (std::ranges::find(zoomBehind, &renderTarget) != zoomBehind.end()) {
+                    drapeWorkDeferred = true;
+                    ++context.renderingStats().numDrapeTargetsDeferred;
+                    return;
+                }
                 // Out of GPU memory for a drape texture (Metal returns no texture and the backend
                 // throws bad_alloc): go on without it, rather than abort the app. The target has no
                 // bake to keep - its texture never existed, or a replaced target's old one is gone -

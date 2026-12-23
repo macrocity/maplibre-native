@@ -384,7 +384,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]],
 
     // Calculate the antialiasing fade factor. This is either when fading in the
     // line in case of an offset line (v_width2.y) or when fading out (v_width2.x)
-    const float blur2 = (blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale;
+    // One pixel of the target at least: a terrain drape target's pixels are larger than the screen's, and a line painted
+    // into it had an edge narrower than one of them, which showed as teeth from close by.
+    const float blur2 = max((blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale, length(float2(dfdx(dist), dfdy(dist))));
     const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0);
 
     return half4(color * (alpha * opacity));
@@ -581,7 +583,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]],
 
     // Calculate the antialiasing fade factor. This is either when fading in the
     // line in case of an offset line (v_width2.y) or when fading out (v_width2.x)
-    const float blur2 = (blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale;
+    // One pixel of the target at least: a terrain drape target's pixels are larger than the screen's, and a line painted
+    // into it had an edge narrower than one of them, which showed as teeth from close by.
+    const float blur2 = max((blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale, length(float2(dfdx(dist), dfdy(dist))));
     const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0);
 
     // For gradient lines, v_lineprogress is the ratio along the entire line,
@@ -855,7 +859,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]],
     // Calculate the antialiasing fade factor. This is either when fading in
     // the line in case of an offset line (in.width2.y) or when fading out
     // (in.width2.x)
-    const float blur2 = (blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale;
+    // One pixel of the target at least: a terrain drape target's pixels are larger than the screen's, and a line painted
+    // into it had an edge narrower than one of them, which showed as teeth from close by.
+    const float blur2 = max((blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale, length(float2(dfdx(dist), dfdy(dist))));
     const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0);
 
     const float x_a = glMod(in.linesofar / pattern_size_a.x * aspect_a, 1.0);
@@ -1120,7 +1126,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]],
 
     // Calculate the antialiasing fade factor. This is either when fading in the
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
-    const float blur2 = (blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale;
+    // One pixel of the target at least: a terrain drape target's pixels are larger than the screen's, and a line painted
+    // into it had an edge narrower than one of them, which showed as teeth from close by.
+    const float blur2 = max((blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale, length(float2(dfdx(dist), dfdy(dist))));
 
     const float sdfdist_a = image0.sample(image0_sampler, in.tex_a).a;
     const float sdfdist_b = image0.sample(image0_sampler, in.tex_b).a;
@@ -1364,7 +1372,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]],
 
     // Calculate the antialiasing fade factor. This is either when fading in the
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
-    const float blur2 = (blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale;
+    // One pixel of the target at least: a terrain drape target's pixels are larger than the screen's, and a line painted
+    // into it had an edge narrower than one of them, which showed as teeth from close by.
+    const float blur2 = max((blur + 1.0 / DEVICE_PIXEL_RATIO) * in.gamma_scale, length(float2(dfdx(dist), dfdy(dist))));
 
     const float sdfdist_a = dashTexture.sample(dashSampler, in.tex_a).a;
     const float sdfdist_b = dashTexture.sample(dashSampler, in.tex_b).a;

@@ -13,6 +13,8 @@
 #include <mln/util/string.hpp>
 #include <mln/util/thread.hpp>
 
+#include <chrono>
+#include <deque>
 #include <map>
 #include <utility>
 
@@ -64,7 +66,9 @@ public:
     }
 
     void forward(const Resource& resource, const Response& response, const std::function<void()>& callback) {
-        db->put(resource, response);
+        if (!justStored(resource, response)) {
+            db->put(resource, response);
+        }
         if (callback) {
             callback();
         }
@@ -151,6 +155,31 @@ public:
     void reopenDatabaseReadOnly(bool readOnly) { db->reopenDatabaseReadOnly(readOnly); }
 
 private:
+    /// Whether the same answer was stored a moment ago: two sources that share a URL each get it, and each
+    /// handed it on to be compressed and written.
+    bool justStored(const Resource& resource, const Response& response) {
+        if (!response.data || response.error) return false;
+        const auto now = std::chrono::steady_clock::now();
+        while (!stored.empty() && now - stored.front().at > std::chrono::seconds(5)) stored.pop_front();
+        for (const auto& s : stored) {
+            if (s.url == resource.url && s.size == response.data->size() && s.etag == response.etag &&
+                s.modified == response.modified) {
+                return true;
+            }
+        }
+        stored.push_back({now, resource.url, response.data->size(), response.etag, response.modified});
+        return false;
+    }
+
+    struct Stored {
+        std::chrono::steady_clock::time_point at;
+        std::string url;
+        std::size_t size;
+        std::optional<std::string> etag;
+        std::optional<Timestamp> modified;
+    };
+    std::deque<Stored> stored;
+
     expected<OfflineDownload*, std::exception_ptr> getDownload(int64_t regionID) {
         if (!onlineFileSource) {
             return unexpected<std::exception_ptr>(

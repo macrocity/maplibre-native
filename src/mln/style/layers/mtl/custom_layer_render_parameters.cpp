@@ -20,11 +20,13 @@ CustomLayerRenderParameters::CustomLayerRenderParameters(const mln::PaintParamet
       renderPass(paintParameters.renderPass) {
     const mln::gfx::Renderable& renderable = paintParameters.backend.getDefaultRenderable();
     const mln::mtl::RenderableResource& resource = renderable.getResource<mln::mtl::RenderableResource>();
-    renderPassDesc = renderable.getResource<mln::mtl::RenderableResource>().getRenderPassDescriptor();
     if (const auto& buffer_ = resource.getCommandBuffer()) {
         commandBuffer = buffer_;
     }
+    // The descriptor of the screen takes the frame's drawable, and waits when the GPU still holds them all. Before the
+    // main pass (preRender) nothing is drawn to the screen yet, so the wait would only hold back the offscreen work.
     if (paintParameters.renderPass) {
+        renderPassDesc = resource.getRenderPassDescriptor();
         const mln::mtl::RenderPass& metalRenderPass = static_cast<mln::mtl::RenderPass&>(*paintParameters.renderPass);
         encoder = metalRenderPass.getMetalEncoder();
 

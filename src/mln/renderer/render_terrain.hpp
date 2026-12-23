@@ -415,10 +415,11 @@ public:
      * space, for the shader's get_elevation() (see the demCoords built in update)
      */
     /// The edges a tile's skirt hangs from (skirtEdges): all four unless the map's skirt setting
-    /// is TerrainSkirtLength::Shared.
+    /// is TerrainSkirtLength::Shared. The bits from 256 up are the tile's zoom, for the skirt's depth.
     float getDrawableSkirtEdges(const OverscaledTileID& tileID) const {
         const auto it = skirtEdgeMasks.find(tileID);
-        return it != skirtEdgeMasks.end() ? static_cast<float>(it->second) : 15.0f;
+        const int edges = it != skirtEdgeMasks.end() ? it->second : 15;
+        return static_cast<float>(edges + 256 * tileID.canonical.z);
     }
 
     std::array<float, 4> getDrawableDemCoords(const OverscaledTileID& tileID) const {

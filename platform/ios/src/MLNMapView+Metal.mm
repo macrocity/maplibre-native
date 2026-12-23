@@ -236,7 +236,6 @@ void MLNMapViewMetalImpl::layoutChanged() {
 
 MLNBackendResource* MLNMapViewMetalImpl::getObject() {
   auto& resource = getResource<MLNMapViewMetalRenderableResource>();
-  auto renderPassDescriptor = resource.getRenderPassDescriptor().get();
 
   return [[MLNBackendResource alloc] initWithMTKView:resource.mtlView
                                               device:resource.mtlView.device
