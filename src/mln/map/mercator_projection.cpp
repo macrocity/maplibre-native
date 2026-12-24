@@ -3,6 +3,8 @@
 #include <mln/util/constants.hpp>
 #include <mln/util/projection.hpp>
 
+#include <cmath>
+
 namespace mln {
 
 Point<double> MercatorProjection::project(const LatLng& latLng, double scale) const {
@@ -27,7 +29,10 @@ void mercatorTileMatrix(mat4& matrix, const UnwrappedTileID& tileID, double scal
 }
 
 vec4 mercatorTileCoords(const UnwrappedTileID& tileID) {
-    const double tileScale = static_cast<double>(1ull << tileID.canonical.z);
+    // Not `1ull << z`: clang 19 (NDK 28) turns `1.0 / tileScale` into a shift of z into the exponent, and on x86_64 with
+    // LTO it shifts the padding bytes after z with it. The tile size then came out as infinity, so on the emulator whole
+    // tiles of every fill and line were missing on the globe (2026-12-24).
+    const double tileScale = std::exp2(tileID.canonical.z);
     return {{tileID.canonical.x / tileScale,
              tileID.canonical.y / tileScale,
              1.0 / tileScale / util::EXTENT,

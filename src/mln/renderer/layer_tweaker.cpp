@@ -148,8 +148,9 @@ shaders::ProjectionUBO LayerTweaker::toProjectionUBO(const ProjectionData& data)
 }
 
 float LayerTweaker::globeExtrudeScale(const UnwrappedTileID& tileID, float zoom, double latitudeScale) {
+    // exp2 and not a shift, for the same reason as in mercatorTileCoords.
     return static_cast<float>(tileID.pixelsToTileUnits(1.0f, zoom) /
-                              (util::EXTENT * static_cast<double>(1ull << tileID.canonical.z)) * util::M2PI *
+                              (util::EXTENT * std::exp2(tileID.canonical.z)) * util::M2PI *
                               latitudeScale);
 }
 
