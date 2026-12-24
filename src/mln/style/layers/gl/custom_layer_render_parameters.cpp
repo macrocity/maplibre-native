@@ -4,6 +4,7 @@
 #include <mln/gfx/renderer_backend.hpp>
 #include <mln/gfx/renderable.hpp>
 #include <mln/gl/texture2d.hpp>
+#include <mln/tile/tile_id.hpp>
 
 namespace mln {
 namespace style {
@@ -15,6 +16,16 @@ CustomLayerRenderParameters::CustomLayerRenderParameters(const mln::PaintParamet
         if (auto* depthTexture = terrain->getDrawnDepthTexture(
                 paintParameters.context, paintParameters.backend.getDefaultRenderable().getSize())) {
             terrainDepthTexture = static_cast<mln::gl::Texture2D&>(*depthTexture).getTextureID();
+        }
+        if (paintParameters.renderPass && paintParameters.deckDrapes) {
+            for (const auto& [tile, texture] : *paintParameters.deckDrapes) {
+                deckDrapes.push_back({tile.canonical.z,
+                                      static_cast<int>(tile.canonical.x),
+                                      static_cast<int>(tile.canonical.y),
+                                      tile.wrap,
+                                      static_cast<mln::gl::Texture2D&>(*texture).getTextureID(),
+                                      texture->getSize().width});
+            }
         }
     }
 }

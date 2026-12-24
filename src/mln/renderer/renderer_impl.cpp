@@ -390,6 +390,7 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
         // on any transition (e.g. a single label fading in).
         const bool terrainActive = orchestrator.getRenderTerrain() != nullptr;
         bool drapedContentChanged = true;
+        bool drapedDrawablesChanged = true;
         if (terrainActive) {
             const int32_t zoomLevel = terrain::drapeZoomStep(parameters.state.getZoom());
             // Single pass over all draped drawables: fold each covering-tile hash into the
@@ -398,6 +399,7 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
             // it. Key on the COVERING TILE id, not the drawable-instance id, which churns on
             // every bucket rebuild/fade (consistent with RenderTarget::computeDrapeCoverage).
             std::size_t signature = 0;
+            std::size_t drawablesSignature = 0;
             std::size_t drapedGroupCount = 0;
             std::vector<std::pair<UnwrappedTileID, std::size_t>> drapedTiles;
             drapedTiles.reserve(1024);
@@ -424,6 +426,7 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
                     if (!drawable.getEnabled() || !drawable.getTileID()) {
                         return;
                     }
+                    util::hash_combine(drawablesSignature, drawable.getID().id());
                     const UnwrappedTileID tile = drawable.getTileID()->toUnwrapped();
                     std::size_t h = 0;
                     util::hash_combine(h, tile.wrap);
@@ -456,6 +459,12 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
             const bool coverJustReappeared = frameDrapeTargetCount > 0 && !terrainHadCoverLastFrame;
             drapedContentChanged = (lastDrapedContentSignature != signature) || coverJustReappeared;
             lastDrapedContentSignature = signature;
+            // A drawable built anew for the same tile and data leaves the signature as it is, and has no uniforms
+            // of its own until its layer's tweaker has run. A target that bakes in the meantime (a deferred one, or a
+            // new one) drew it with whatever was bound: on OpenGL with the terrain pass's matrices, so that a thin
+            // line covered the whole target (Macrocity on Android, 2026-12-24).
+            drapedDrawablesChanged = lastDrapedDrawablesSignature != drawablesSignature;
+            lastDrapedDrawablesSignature = drawablesSignature;
 
             // Rebuild the per-target signature map only when the drape content actually
             // changed. When it did not (steady panning, idle, in-level pinch) the map is
@@ -499,7 +508,8 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
             // camera-independent (tile-local matrix), so the recomputed per-drawable camera
             // UBOs would go unused. A real change moves the signature and re-runs the tweaker
             // the same frame the drape re-renders, keeping the two consistent.
-            const bool skipDrapedTweaker = terrainActive && !drapedContentChanged && layerGroup.shouldRenderToTerrain();
+            const bool skipDrapedTweaker = terrainActive && !drapedContentChanged && !drapedDrawablesChanged &&
+                                           layerGroup.shouldRenderToTerrain();
             if (!skipDrapedTweaker) {
                 layerGroup.runTweakers(renderTree, parameters);
             }
